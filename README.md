@@ -69,7 +69,7 @@ Android 手机配合 ESP32-S3 圆屏的导航项目。当前 App 8.4.0，微雪�
 1. 下载仓库 ZIP 并完整解压到较短的本地路径。
 2. 双击根目录“build.bat”。不需要 Android Studio。
 3. 首次需要联网下载 JDK、Android SDK、Gradle 和依赖；SDK 许可由官方工具提示，阅读后自行决定是否接受。
-4. 成功后 output/MotoNav-personal.apk 是安装包，output/Application-info.txt 包含生成的包名和签名 SHA1。
+4. 成功后 release/motonav-<版本>-android.apk 是安装包，release/Application-info.txt 包含生成的包名和签名 SHA1。
 
 首次打包自动生成专属应用包名与签名。源码命名空间 com.example.motonav 与实际安装包 applicationId 可以不同。
 
