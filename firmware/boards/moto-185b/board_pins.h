@@ -24,6 +24,9 @@
 #define BOARD_TOUCH_FLIP_X 0
 #define BOARD_TOUCH_FLIP_Y 0
 
+// 版本号（公共层用 FW_VERSION 显示）
+#define FW_VERSION "v7.8.11-185B"
+
 #define I2S_MCK_IO 2
 #define I2S_BCK_IO 48
 #define I2S_DI_IO 39
