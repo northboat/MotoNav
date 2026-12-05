@@ -441,8 +441,8 @@ COMP="$PKG/com.example.motonav.AmapNotifyListener"
 | 文件 | 说明 |
 | --- | --- |
 | `motonav-8.4.0-android.apk` | 已签名的个人版 Android APK |
-| `motonav-7.8.11-esp32s3-moto-175-full.bin` | 1.75 寸 ESP32-S3 固件完整镜像，烧录到 `0x0` |
-| `motonav-7.8.11-185B-esp32s3-moto-185b-full.bin` | 1.85B 圆形屏固件完整镜像（按面板批次分 `panel0` / `panel1` / `panel2`），烧录到 `0x0` |
+| `motonav-7.8.11-esp32s3-175-full.bin` | 1.75 寸 ESP32-S3 固件完整镜像，烧录到 `0x0` |
+| `motonav-7.8.11-185b-esp32s3-full.bin` | 1.85B 圆形屏固件完整镜像（按面板批次分 `panel0` / `panel1` / `panel2`），烧录到 `0x0` |
 | `factory-esp32s3-32mb-2026-12-03.bin` | 本机 ESP32-S3 出厂系统完整备份，32MB |
 | `Application-info.txt` | APK 包名和签名 SHA1 |
 | `SHA256SUMS` | 上述文件的 SHA-256 校验和 |
