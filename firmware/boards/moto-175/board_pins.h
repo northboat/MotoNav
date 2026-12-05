@@ -12,11 +12,16 @@
 #define LCD_WIDTH 466
 #define LCD_HEIGHT 466
 
+// 版本号（公共层用 FW_VERSION 显示）
+#define FW_VERSION "v7.8.11"
+
 // TOUCH
 #define IIC_SDA 15
 #define IIC_SCL 14
 #define TP_INT 11
 #define TP_RESET 40
+#define BOARD_TOUCH_FLIP_X 1      // v5.5.1 实测左右是反的
+#define BOARD_TOUCH_FLIP_Y 1      // 实机坐标确认：上下也反向；点按和手势使用同一校正
 
 // ES8311
 #define I2S_MCK_IO 16

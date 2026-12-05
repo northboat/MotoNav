@@ -8,8 +8,20 @@ $taskRoot=$PSScriptRoot
 $taskBuild=Join-Path $taskRoot ".build/$Board"
 $taskSketch=Join-Path $taskBuild "moto-$Board"
 $taskOutput=Join-Path $taskBuild 'output'
+# sketch 目录每次重建，避免改名或删除后残留的旧副本被一起编译
+if(Test-Path -LiteralPath $taskSketch){Remove-Item -LiteralPath $taskSketch -Recurse -Force}
 New-Item -ItemType Directory -Force $taskSketch,$taskOutput | Out-Null
-Get-ChildItem -LiteralPath (Join-Path $taskRoot "boards/moto-$Board") -File | Where-Object Extension -in '.ino','.h' | Copy-Item -Destination $taskSketch -Force
+# 公共层和板级目录都摊平进同一个 sketch 目录，板级目录后拷、优先覆盖
+function Copy-SketchSources([string]$dir){
+    if(-not (Test-Path -LiteralPath $dir)){return @()}
+    $items=Get-ChildItem -LiteralPath $dir -File | Where-Object Extension -in '.ino','.h'
+    $items | Copy-Item -Destination $taskSketch -Force
+    return @($items.Name)
+}
+$taskCommonNames=Copy-SketchSources (Join-Path $taskRoot 'common')
+$taskBoardNames=Copy-SketchSources (Join-Path $taskRoot "boards/moto-$Board")
+$taskDupes=@($taskBoardNames | Where-Object { $taskCommonNames -contains $_ })
+if($taskDupes.Count -gt 0){throw "Duplicate file names in common/ and boards/moto-$Board : $($taskDupes -join ', ')"}
 if($Board -eq '185b'){
     $taskPin=Join-Path $taskSketch 'board_pins.h'
     $taskText=[IO.File]::ReadAllText($taskPin)
