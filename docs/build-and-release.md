@@ -5,8 +5,9 @@
 当前构建版本：
 
 - App：8.3.19
-- 固件：7.8.11
-- 板型：Waveshare ESP32-S3-Touch-AMOLED-1.75，1.75 英寸 466×466
+- 固件：7.8.11（1.75）/ 7.8.11-185B（1.85B）。两块板共用 `firmware/common/` 的公共层，板级只保留差异
+- 板型：Waveshare ESP32-S3-Touch-AMOLED-1.75，466×466（CO5300 面板 / AXP2101 电源 / CST92xx 触摸）
+- 板型：Waveshare ESP32-S3-Touch-LCD-1.85B，圆形 360×360，逻辑画布仍为 466×466（ST77916 面板 / BQ27220 电量计 / CST816 触摸）
 - 芯片：ESP32-S3，32MB Flash，8MB 内置 PSRAM
 - 固件镜像仍使用仓库原有的 16MB 分区布局；32MB 芯片的高 16MB 暂时空置，不影响使用
 
@@ -128,17 +129,52 @@ PORT=/dev/cu.usbmodem1201
 
 ## 3. 构建 ESP32 固件
 
-Arduino 构建参数来自 `firmware/build.ps1` 和仓库原有的 16MB 分区方案。本机没有 PowerShell，因此用等价的 shell 命令构建。
+### 3.1 源码结构（2026-12 起）
+
+固件分成「公共层 + 板级层」，两块板共用一份业务代码：
+
+```text
+firmware/
+  common/                 公共层，两板完全相同
+    motonav.ino           业务主体：HUD / 地图 / BLE / 指令解析 / 手势 / 页面 / 电源 UI
+    board_ports.h         板级接口：显示、背光、电源、触摸
+    boot_animation.h brand_logos.h dragon_radar.h raster_continuity.h trip_progress.h
+  boards/moto-175/        板级层：CO5300 面板 / AXP2101 电源 / CST92xx 触摸
+    moto-175.ino          板级实现（主 sketch）
+    board_pins.h          引脚、FW_VERSION、BOARD_TOUCH_FLIP_X/Y
+  boards/moto-185b/       板级层：ST77916 圆形面板 / BQ27220 电量计 / CST816 触摸
+    moto-185b.ino         板级实现（主 sketch）
+    board_pins.h panel.h panel_init.h panel_scale.h
+  build.ps1               Windows 一键构建（产出 dist/ 资产）
+  third_party/            Arduino 库，编译时用 --libraries 指向这里
+```
+
+**编译前必须先摊平拷贝**：Arduino 要求 sketch 目录名与主 `.ino` 同名，并且目录里所有 `.ino` 会按「主文件在前、其余按字母序」拼接成一个编译单元。所以要把 `common/` 和选中的板级目录**一起**拷进同一个 sketch 目录；只拷板级目录会缺公共层，编译不过（2026-12 之前的旧命令就是这样）。
+
+由此有三条必须遵守的约定，改代码前先看：
+
+- 板级 `.ino` 里定义的对象（`boardPanel`、`panel`、`touch`、电量计）在拼接结果里排最前，公共层可以直接用；
+- 公共层的全局状态（`screenRot`、`rotFree`、`rotCos/rotSin`、`rotSpan`、`qspiMHz`）要给板级用，必须在 `common/board_ports.h` 里 `extern` 声明，不能在板级里重复定义；
+- Arduino 会把所有函数原型插到拼接文件开头，所以「公共层靠后定义、却被函数签名引用」的类型（目前是 `struct TextImg`）要在 `board_ports.h` 里做前向声明。
+
+判断某段代码该放哪：**只有芯片/引脚相关才进板级**（面板初始化与推屏、背光、电源读数、触摸读数），其余一律放 `common/motonav.ino`。
+
+### 3.2 构建命令
+
+Arduino 构建参数来自 `firmware/build.ps1` 和仓库原有的 16MB 分区方案。本机没有 PowerShell，因此用等价的 shell 命令构建；两块板只差 `BOARD`。
 
 ```sh
 cd /Users/northboat/Workspace/MotoNav/firmware
 
-BUILD=.build/175
-SKETCH=$BUILD/moto-175
+BOARD=175                      # 或 185b
+BUILD=.build/$BOARD
+SKETCH=$BUILD/moto-$BOARD
 OUTPUT=$BUILD/output
 
+rm -rf "$SKETCH"               # 必须重建：改名/删除的旧文件否则会被一起编译
 mkdir -p "$SKETCH" "$OUTPUT"
-cp boards/moto-175/*.ino boards/moto-175/*.h "$SKETCH"/
+cp common/*.ino common/*.h "$SKETCH"/                  # 公共层
+cp boards/moto-$BOARD/*.ino boards/moto-$BOARD/*.h "$SKETCH"/   # 板级层
 
 arduino-cli compile \
   --jobs 4 \
@@ -146,29 +182,44 @@ arduino-cli compile \
   --build-path "$PWD/$BUILD/build" \
   --fqbn 'esp32:esp32:esp32s3:FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=cdc' \
   --output-dir "$PWD/$OUTPUT" \
-  "$PWD/$SKETCH" 2>&1 | tee /tmp/motonav-build.log
+  "$PWD/$SKETCH" 2>&1 | tee /tmp/motonav-build-$BOARD.log
 ```
 
-本次构建结果：程序空间 1,247,472 字节（39%），全局内存 87,068 字节（26%）。
+1.85B 的面板有两个批次，`boards/moto-185b/board_pins.h` 里的 `LCD_INIT_VARIANT` 控制初始化序列：`0` = 开机读面板 ID 自动选择（默认），`1` / `2` = 强制指定。Windows 上用 `build.ps1 -Board 185b -PanelVariant 2` 会自动替换这个宏。
+
+当前参考结果：
+
+| 目标 | 程序空间 | 全局内存 |
+| --- | --- | --- |
+| moto-175 | 1,250,891 字节（39%） | 87,188 字节（26%） |
+| moto-185b panel0 | 1,262,590 字节（40%） | 88,860 字节（27%） |
+| moto-185b panel2 | 1,261,426 字节（40%） | 同上 |
 
 生成烧录用镜像：
 
 ```sh
-python3 - <<'PY'
-from pathlib import Path
-import hashlib
+BOARD=175       # 或 185b
+PANEL=0         # 只有 185B 有多套面板初始化序列
 
-out = Path('.build/175/output')
-app = (out / 'moto-175.ino.bin').read_bytes()
-merged = (out / 'moto-175.ino.merged.bin').read_bytes()
+python3 - "$BOARD" "$PANEL" <<'PY'
+from pathlib import Path
+import hashlib, sys
+
+board, panel = sys.argv[1], int(sys.argv[2])
+label = '1.75' if board == '175' else '1.85B'
+ver = '7.8.11' if board == '175' else '7.8.11-185B'
+
+out = Path(f'.build/{board}/output')
+app = (out / f'moto-{board}.ino.bin').read_bytes()
+merged = (out / f'moto-{board}.ino.merged.bin').read_bytes()
 
 seg = merged[0x10000:0x10000 + len(app)]
 assert hashlib.sha256(seg).digest() == hashlib.sha256(app).digest(), 'app offset mismatch'
 
 full = merged[:0x10000 + len(app)]
-dest = Path('dist/moto-175/panel0')
+dest = Path(f'dist/moto-{board}/panel{panel}')
 dest.mkdir(parents=True, exist_ok=True)
-name = 'MotoNav_1.75_v7.8.11-qweather_panel0'
+name = f'MotoNav_{label}_v{ver}-qweather_panel{panel}'
 
 (dest / f'{name}_app_0x10000.bin').write_bytes(app)
 (dest / f'{name}_full_0x0.bin').write_bytes(full)
@@ -185,6 +236,26 @@ firmware/dist/moto-175/panel0/MotoNav_1.75_v7.8.11-qweather_panel0_full_0x0.bin
 `app_0x10000.bin` 用于相同分区布局下的应用升级；`full_0x0.bin` 用于首次安装，包含 bootloader、分区表和应用程序。
 
 ## 4. 烧录固件
+
+### 4.1 日常调试：arduino-cli 直接烧（推荐）
+
+不用导出镜像，编译目录里已经有 `.bin`：
+
+```sh
+PORT=$(ls /dev/cu.usbmodem* | head -1)      # 板子直连时通常是 /dev/cu.usbmodem1101
+cd /Users/northboat/Workspace/MotoNav/firmware
+
+arduino-cli upload -p "$PORT" \
+  --fqbn 'esp32:esp32:esp32s3:FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=cdc' \
+  --input-dir "$PWD/.build/${BOARD:-175}/output" \
+  "$PWD/.build/${BOARD:-175}/moto-${BOARD:-175}"
+```
+
+`--fqbn` 必须和编译时完全一致（分区表、bootloader 布局都依赖它），否则会写错地址。看到 `Hash of data verified` 和 `Hard resetting via RTS pin` 就是成功，设备会自动重启进入新固件。
+
+如果提示找不到串口，或者 `/dev/cu.usbmodem*` 不存在：换一根能传数据的线，或按住 BOOT 再上电。
+
+### 4.2 首次安装 / 恢复：esptool 烧完整镜像
 
 确认串口后执行：
 
@@ -371,6 +442,7 @@ COMP="$PKG/com.example.motonav.AmapNotifyListener"
 | --- | --- |
 | `motonav-8.3.19-android.apk` | 已签名的个人版 Android APK |
 | `motonav-7.8.11-esp32s3-moto-175-full.bin` | 1.75 寸 ESP32-S3 固件完整镜像，烧录到 `0x0` |
+| `motonav-7.8.11-185B-esp32s3-moto-185b-full.bin` | 1.85B 圆形屏固件完整镜像（按面板批次分 `panel0` / `panel1` / `panel2`），烧录到 `0x0` |
 | `factory-esp32s3-32mb-2026-12-03.bin` | 本机 ESP32-S3 出厂系统完整备份，32MB |
 | `Application-info.txt` | APK 包名和签名 SHA1 |
 | `SHA256SUMS` | 上述文件的 SHA-256 校验和 |
