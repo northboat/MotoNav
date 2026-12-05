@@ -62,11 +62,14 @@ if(-not(Test-Path $signing)) {
 if(-not(Test-Path $keyfile)){throw 'Signing certificate missing. Restore your backup; do not generate a replacement.'}
 $props=ConvertFrom-StringData ([IO.File]::ReadAllText($signing))
 $env:MOTONAV_SIGN_PASSWORD=$props.storePassword
-$out=Join-Path $root 'output'
+$out=Join-Path $root 'release'
 New-Item -ItemType Directory -Force $out | Out-Null
-& "$JavaPath/bin/keytool.exe" -exportcert -keystore $keyfile -storepass:env MOTONAV_SIGN_PASSWORD -alias motonav -file "$out/certificate.der"
+# 与发布资产同一目录：APK 按 versionName 命名，不另外留一份无版本号的副本
+$version=([regex]::Match([IO.File]::ReadAllText((Join-Path $project 'app/build.gradle.kts')),'versionName\s*=\s*"([^"]+)"')).Groups[1].Value
+$cert=Join-Path $env:TEMP 'motonav-cert.der'
+& "$JavaPath/bin/keytool.exe" -exportcert -keystore $keyfile -storepass:env MOTONAV_SIGN_PASSWORD -alias motonav -file $cert
 if($LASTEXITCODE -ne 0){throw 'Certificate export failed.'}
-$fingerprint=(Get-FileHash -LiteralPath "$out/certificate.der" -Algorithm SHA1).Hash -replace '(..)(?!$)','$1:'
+$fingerprint=(Get-FileHash -LiteralPath $cert -Algorithm SHA1).Hash -replace '(..)(?!$)','$1:'
 [IO.File]::WriteAllText("$out/Application-info.txt","Package: $appId`r`nSHA1: $fingerprint`r`n")
 $escapedSdk=$SdkPath.Replace('\','/').Replace(':','\:')
 [IO.File]::WriteAllText("$project/local.properties","sdk.dir=$escapedSdk`n")
@@ -81,7 +84,7 @@ try {
 $apk=Join-Path $project 'app/build/outputs/apk/release/app-release.apk'
 & "$SdkPath/build-tools/35.0.0/apksigner.bat" verify --verbose --print-certs $apk
 if($LASTEXITCODE -ne 0){throw 'APK signature verification failed.'}
-Copy-Item -LiteralPath $apk -Destination "$out/MotoNav-personal.apk" -Force
+Copy-Item -LiteralPath $apk -Destination "$out/motonav-$version-android.apk" -Force
 $env:MOTONAV_SIGN_PASSWORD=$null
 Write-Host "Done: $out" -ForegroundColor Green
 Write-Host "Package: $appId"

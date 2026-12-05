@@ -347,12 +347,11 @@ android/app/build/outputs/apk/release/app-release.apk
   android/app/build/outputs/apk/release/app-release.apk
 ```
 
-复制成品到统一输出目录：
+复制成品到发布目录（按版本命名，和 release 里其它资产统一）：
 
 ```sh
 cd /Users/northboat/Workspace/MotoNav
-mkdir -p output
-cp android/app/build/outputs/apk/release/app-release.apk output/MotoNav-personal.apk
+cp android/app/build/outputs/apk/release/app-release.apk release/motonav-8.4.0-android.apk
 ```
 
 ## 7. 安装和使用
@@ -364,7 +363,7 @@ cp android/app/build/outputs/apk/release/app-release.apk output/MotoNav-personal
 ```sh
 ADB=/Users/northboat/Library/Android/sdk/platform-tools/adb
 "$ADB" devices -l
-"$ADB" install -r /Users/northboat/Workspace/MotoNav/output/MotoNav-personal.apk
+"$ADB" install -r /Users/northboat/Workspace/MotoNav/release/motonav-8.4.0-android.apk
 "$ADB" shell monkey -p com.motonav.u070faff9f9ff402ca96482fdcfb548da \
   -c android.intent.category.LAUNCHER 1
 ```
