@@ -467,8 +467,9 @@ object BleLink {
         }
     }
 
-    // v7.9 圆屏没有 RTC 电池，开机不知道时间。连上时（以及配对验证通过后重发状态）把手机时间发一次，
-    // 精确到秒："#T,HHMMSS"。之后圆屏靠自己的 millis 走，不再周期性对时。
+    // v7.9 圆屏没有 RTC 电池，开机不知道时间。连上时（以及配对验证通过后重发状态）把手机时间和日期各发一次，
+    // 时间精确到秒："#T,HHMMSS"；日期 "#dt,星期,日"（星期 0 = 周日），给表盘页下方那行用。
+    // 之后圆屏靠自己的 millis 走，不再周期性对时。
     // 用 sendEvent 而不是 send：时间不该被当成“重连要补发的状态”。
     private fun syncClock() {
         if (!ready) return
@@ -477,6 +478,9 @@ object BleLink {
             c.get(java.util.Calendar.HOUR_OF_DAY),
             c.get(java.util.Calendar.MINUTE),
             c.get(java.util.Calendar.SECOND)))
+        sendEvent("#dt,%d,%d".format(
+            c.get(java.util.Calendar.DAY_OF_WEEK) - 1,      // Calendar 里 1 = 周日
+            c.get(java.util.Calendar.DAY_OF_MONTH)))
     }
 
     // ================= 发送 =================

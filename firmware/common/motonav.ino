@@ -10,6 +10,7 @@
 //   P                     心跳
 //   #v,42                 车速 km/h（v7.9 起不再显示数字，只在超速时把时间变红）
 //   #T,123456             v7.9 对时：12:34:56（旧版 App 发 HHMM 也认）。手机连上时发一次，之后靠 millis 自己走
+//   #dt,3,11              v7.9 日期：周三 11 号（星期 0 = 周日），表盘页下方显示
 //   #k,60,300 / #k        前方测速：限速,距离(米)；只有 #k 表示没有测速
 //   #j,0033F0             车道：每条车道两个十六进制字符（背景方向码、推荐方向码，F=不推荐）；只有 #j 表示隐藏
 //   #b,200                屏幕亮度 0~255
@@ -50,6 +51,12 @@
 
 // 调试时想在串口监视器里看到每条收到的文字指令，把 0 改成 1
 #define DEBUG_SERIAL 0
+
+// 临时：打印拖动起手与每帧合成耗时，定位上下翻手感问题时打开（排查完先关掉，代码留着）
+// #define DBG_SLIDE 1
+
+// 表盘整帧缓存开关：1 = 滑向表盘时直接拷缓存（不卡手），落地再由 slideCommit 整屏重画一次消除残留
+#define USE_CLOCK_FRAME_CACHE 1
 
 // 导航中超过这么久没收到任何消息（含心跳），就提示数据中断
 #define STALE_MS 6000
@@ -123,6 +130,8 @@ bool fastFlushOn = true;          // v2.6 快速刷屏
 int clockBaseSec = -1;              // 对时那一刻是当天第几秒；-1 = 还没对过时
 unsigned long clockSyncAt = 0;
 int clockH = -1, clockM = 0;        // 当前显示的小时/分钟（-1 = 未知）
+int clockWday = -1, clockDay = 0;   // 星期（0 = 周日）和日，手机连上时一并发来
+const char *CLK_WDAY[] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
 
 int clockTotalSec() {
   if (clockBaseSec < 0) return -1;
@@ -1733,9 +1742,9 @@ void animateCat() {
 int page = 0;                               // 0 = 导航 / 首页，1 = 天气，2 = 音乐
 unsigned long pageAt = 0;
 
-// 导航页的第二个子页：全屏表盘时钟。上滑进、下滑回，跟天气页同一套跟手流程
-bool homeClockOn = false;
-int homeSubTarget = -1;                     // 0 = 目标是导航页，1 = 目标是时钟页；-1 = 没有正在滑的子页
+// 导航页的子页：0 = 导航，1 = 全屏表盘。上下滑循环翻页，和天气页的 wxDetail 同构
+int homeSub = 0;
+int homeSubTarget = -1;                     // 目标子页；-1 = 没有正在滑的子页
 
 // 三个页面各有一个重画标志，散在各处容易漏；统一从这里请求当前页重画。
 // 返回 true 表示命中了某个页面（首页空屏时由调用方决定画什么）。
@@ -1752,6 +1761,7 @@ bool dotsOff = false;        // true = 正在为滑动渲染“干净”的页�
 // active 可以和 page 不同：拖动过程中高亮的是“将要落到的那一页”。
 void drawPageDotsAt(int active) {
   if (dotsOff) return;
+  if (page == 0 && (homeSub == 1 || homeSubTarget == 1)) return;   // 表盘页全屏仿表盘，指示点压刻度，不画
   if (active == 0 && inNav) return;
   const int pageOrder[] = {2, 0, 1};
   for (int i = 0; i < 3; i++) {
@@ -1759,6 +1769,17 @@ void drawPageDotsAt(int active) {
   }
 }
 void drawPageDots() { drawPageDotsAt(page); }
+
+// 导航页右侧的竖向两点：提示上下还能翻（导航 / 表盘两屏），画法和天气页的三点一致
+void drawHomeDotsAt(int active) {
+  if (dotsOff) return;
+  if (page != 0) return;
+  if (homeSub == 1 || homeSubTarget == 1) return;   // 表盘页不画右侧两点
+  const int x = LCD_WIDTH - 22;
+  for (int i = 0; i < 2; i++)
+    aaDisc(x, CX + (i * 2 - 1) * 10, 4, i == active ? C_WHITE : 0x4208);
+}
+void drawHomeDots() { drawHomeDotsAt(homeSub); }
 
 // 首页中间的大字时间（4 个数字 + 冒号）。尺寸取 9 号字：5 个字符宽 270、高 72，
 // 实测在 y=246 这一行的圆弧内还留得下边距。
@@ -1770,43 +1791,133 @@ void drawHomeClock() {
   printCentered(clockText(), CX, HOME_CLOCK_Y, HOME_CLOCK_SZ, C_WHITE);
 }
 
-// 全屏表盘时钟（导航页上滑）：一圈刻度 + 时分秒三针，数字时间用小字放在表盘下方
+// 5x7 点阵数字（列优先，bit0 在上）；自带一份是为了能旋转绘制，不依赖字体库的私有表
+static const uint8_t DIGIT_5x7[10][5] = {
+  {0x3E, 0x51, 0x49, 0x45, 0x3E}, {0x00, 0x42, 0x7F, 0x40, 0x00},
+  {0x42, 0x61, 0x51, 0x49, 0x46}, {0x21, 0x41, 0x45, 0x4B, 0x31},
+  {0x18, 0x14, 0x12, 0x7F, 0x10}, {0x27, 0x45, 0x45, 0x45, 0x39},
+  {0x3C, 0x4A, 0x49, 0x49, 0x30}, {0x01, 0x71, 0x09, 0x05, 0x03},
+  {0x36, 0x49, 0x49, 0x49, 0x36}, {0x06, 0x49, 0x49, 0x29, 0x1E},
+};
+
+// 旋转着画一个数字：中心 (cx,cy)，未旋转时字面 w×h，ang 为顺时针角度。
+// 目标像素 3×3 超采样反算回字模，边缘自带抗锯齿，笔画不会被转出硬齿。
+void drawGlyphRot(float cx, float cy, float w, float h, float ang, char ch) {
+  if (ch < '0' || ch > '9') return;
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
+  const uint8_t *g = DIGIT_5x7[ch - '0'];
+  float rad = ang * PI / 180.0f, ca = cosf(rad), sa = sinf(rad);
+  float hw = w * 0.5f, hh = h * 0.5f;
+  float ex = fabsf(ca) * hw + fabsf(sa) * hh, ey = fabsf(sa) * hw + fabsf(ca) * hh;
+  int x0 = max(0, (int)floorf(cx - ex)), x1 = min(LCD_WIDTH - 1, (int)ceilf(cx + ex));
+  int y0 = max(0, (int)floorf(cy - ey)), y1 = min(LCD_HEIGHT - 1, (int)ceilf(cy + ey));
+  for (int y = y0; y <= y1; y++) {
+    for (int x = x0; x <= x1; x++) {
+      int hit = 0;
+      for (int j = 0; j < 3; j++)
+        for (int i = 0; i < 3; i++) {
+          float px = x + (i + 0.5f) / 3.0f - cx, py = y + (j + 0.5f) / 3.0f - cy;
+          float lx = px * ca + py * sa, ly = -px * sa + py * ca;    // 反旋转回字面坐标
+          if (lx <= -hw || lx >= hw || ly <= -hh || ly >= hh) continue;
+          int col = (int)((lx + hw) * 5.0f / w), row = (int)((ly + hh) * 7.0f / h);
+          if (col > 4) col = 4;
+          if (row > 6) row = 6;
+          if ((g[col] >> row) & 1) hit++;
+        }
+      if (!hit) continue;
+      int t = hit * 255 / 9;
+      uint16_t &dp = fb[y * LCD_WIDTH + x];
+      dp = (t >= 255) ? C_WHITE : blend565(dp, C_WHITE, t);
+    }
+  }
+}
+
+// 全屏表盘时钟（导航页上下滑循环翻页）：仿机械表的极简样式
+// 外圈细刻度 + 整点刻度（12/2/4/6/8/10 数字，其余圆角长条）+ 细长指针，上方数字时间，下方星期和日期
+#define CLK_NUM_R 186                     // 数字刻度中心半径，和长条 168~204 的中段对齐
+#define CLK_GLYPH_W 15                    // 单个数字的字面宽（窄高，仿参考图的细长字形）
+#define CLK_GLYPH_H 44                    // 字面高
+
+// 表盘整帧缓存：上下滑进表盘时直接 memcpy，省掉一次全屏重画，起手才不顿
+static uint16_t *clockFrame = nullptr;
+static int cfH = -1, cfM = -1, cfWday = -2, cfDay = -2;
+static bool cfValid = false;
+
+void cacheClockFrame() {
+  if (!clockFrame)
+    clockFrame = (uint16_t *)heap_caps_malloc((size_t)LCD_WIDTH * LCD_HEIGHT * 2, MALLOC_CAP_SPIRAM);
+  if (!clockFrame) return;
+  memcpy(clockFrame, gfx->getFramebuffer(), (size_t)LCD_WIDTH * LCD_HEIGHT * 2);
+  cfH = clockH; cfM = clockM; cfWday = clockWday; cfDay = clockDay;
+  cfValid = true;
+}
+
+bool clockFrameUsable() {
+  return cfValid && clockFrame && cfH == clockH && cfM == clockM && cfWday == clockWday && cfDay == clockDay;
+}
+
 void drawClockFace() {
   onWaitScreen = false;
   frameIsMap = false;
   gfx->fillScreen(C_BLACK);
-  const float cx = CX, cy = CX, R = 200;
-  // 刻度：60 格，整点那 12 格更长更粗
+  const float cx = CX, cy = CX;
+  // 外圈：60 个细密短刻度（整点位置让给长条）
   for (int i = 0; i < 60; i++) {
-    bool major = (i % 5) == 0;
+    if (i % 5 == 0) continue;
     float a = (i * 6 - 90) * PI / 180.0f;
-    float r0 = R - (major ? 26 : 16), r1 = R - 6;
-    float w = major ? 4.0f : 1.6f;
-    for (float r = r0; r <= r1; r += 1.0f)
-      aaDisc(cx + cosf(a) * r, cy + sinf(a) * r, w, major ? C_WHITE : C_GREY);
+    for (float r = 212; r <= 220; r += 1.5f)
+      aaDisc(cx + cosf(a) * r, cy + sinf(a) * r, 0.9f, 0x6B4D);
+  }
+  // 整点：12/2/4/6/8/10 用数字当刻度，1/3/5/7/9/11 用圆角长条（照着参考图的样子）
+  // 数字按径向摆放：10/12/2 字脚朝圆心，4/6/8 字头朝圆心
+  static const char *const HOUR_NUM[6] = {"12", "2", "4", "6", "8", "10"};
+  for (int i = 0; i < 12; i++) {
+    float adeg = i * 30 - 90;
+    float a = adeg * PI / 180.0f;
+    if (i % 2 == 0) {
+      int idx = i / 2;                                 // 0=12, 1=2, 2=4, 3=6, 4=8, 5=10
+      bool headIn = (idx == 2 || idx == 3 || idx == 4);
+      float ang = headIn ? adeg - 90.0f : adeg + 90.0f;
+      const char *s = HOUR_NUM[idx];
+      int n = strlen(s);
+      float gx = cx + cosf(a) * CLK_NUM_R, gy = cy + sinf(a) * CLK_NUM_R;
+      float rr = ang * PI / 180.0f;                    // 字面右方向
+      for (int k = 0; k < n; k++) {
+        float off = (k - (n - 1) * 0.5f) * (CLK_GLYPH_W + 3);
+        drawGlyphRot(gx + cosf(rr) * off, gy + sinf(rr) * off, CLK_GLYPH_W, CLK_GLYPH_H, ang, s[k]);
+      }
+      continue;
+    }
+    for (float r = 168; r <= 204; r += 1.0f)
+      aaDisc(cx + cosf(a) * r, cy + sinf(a) * r, 4.5f, C_WHITE);
   }
   int t = clockTotalSec();
   if (t >= 0) {
-    int hh = (t / 3600) % 24, mm = (t / 60) % 60, ss = t % 60;
-    // 从 12 点顺时针 deg 度、长 len、粗 w 的一根针（用抗锯齿圆点串起来）
-    auto stick = [&](float deg, float len, float w, uint16_t c) {
+    int hh = (t / 3600) % 24, mm = (t / 60) % 60;
+    // 细长指针：根部略粗、尖端收窄
+    auto hand = [&](float deg, float len, float w0, float w1, uint16_t c) {
       float a = (deg - 90) * PI / 180.0f;
-      int steps = (int)(len / max(1.0f, w * 0.4f));
+      int steps = (int)(len / 2.0f);
       for (int k = 0; k <= steps; k++) {
-        float d = len * k / steps;
-        aaDisc(cx + cosf(a) * d, cy + sinf(a) * d, w * 0.5f, c);
+        float f = (float)k / steps;
+        aaDisc(cx + cosf(a) * len * f, cy + sinf(a) * len * f, (w0 + (w1 - w0) * f) * 0.5f, c);
       }
     };
-    stick((hh % 12) * 30 + mm * 0.5f, 96, 10, C_WHITE);        // 时针
-    stick(mm * 6 + ss * 0.1f, 140, 7, C_WHITE);                // 分针
-    stick(ss * 6, 160, 3, C_RED);                              // 秒针
-    aaDisc(cx, cy, 9, C_WHITE);
-    aaDisc(cx, cy, 4, C_BLACK);
+    hand((hh % 12) * 30 + mm * 0.5f, 112, 6.5f, 2.5f, C_WHITE);   // 时针
+    hand(mm * 6, 150, 5.0f, 1.8f, C_WHITE);                        // 分针
+    aaDisc(cx, cy, 6.5f, C_WHITE);
+    aaDisc(cx, cy, 3.5f, C_BLACK);
   }
-  printCentered(clockText(), CX, CX + 58, 4, C_GREY);
-  drawPageDots();
+  printCentered(clockText(), CX, 126, 3, C_WHITE);       // 和下方日期的字号一致
+  if (clockWday >= 0 && clockDay > 0)
+    printCentered(String(CLK_WDAY[clockWday]) + " " + String(clockDay), CX, 300, 3, C_GREY);
+  cacheClockFrame();                                   // 顺手存一份整帧给滑动用
   needFlush = true;
 }
+
+// 覆盖层都定义在后面，这里先声明：它们显示时时钟不能抢着重画
+extern bool pairOn, fxOn, callOn;
 
 // 每分钟推进一次；只在跨分钟时重画，不额外占帧
 void clockTick() {
@@ -1816,7 +1927,10 @@ void clockTick() {
   if (h == clockH && m == clockM) return;
   clockH = h; clockM = m;
   if (page != 0) return;                     // 天气/音乐页不显示时间
-  if (onWaitScreen && !sliding) { drawHomeClock(); needFlush = true; }
+  // 滑动中重画会跟合成帧抢同一块画布（偶发撕裂/残影），覆盖层同理；交给落地/恢复时补画
+  if (sliding || callOn || pairOn || fxOn) return;
+  if (homeSub == 1) { drawClockFace(); return; }        // 表盘页：没有秒针，跨分钟重画一次就够
+  if (onWaitScreen) { drawHomeClock(); needFlush = true; }
   else if (inNav) navDirty = true;
 }
 
@@ -1825,7 +1939,7 @@ void drawWaiting(int st) {
   if (sliding) return;                                                 // v5.5 正在滑动：滑完再画
   if (page == 2) { onWaitScreen = false; musicDirty = true; return; }
   if (page == 1) { onWaitScreen = false; wxDirty = true; return; }   // v5.3 正在看天气：先不画首页，滑回来时再画
-  if (page == 0 && homeClockOn) { onWaitScreen = false; return; }    // 表盘页：别用首页状态覆盖它
+  if (page == 0 && homeSub == 1) { onWaitScreen = false; return; }    // 表盘页：别用首页状态覆盖它
   gfx->fillScreen(C_BLACK);
   onWaitScreen = true; waitSt = st;          // v3.6 首页猫猫 → v4.6 像素骑手
   riderPrevF = -1; riderPrevZ = -2;
@@ -1844,12 +1958,13 @@ void drawWaiting(int st) {
   printCentered(bleName, CX, 396, 2, C_GREY);                          // v7.9 蓝牙名放最下面，不再显示版本号
   drawStatus();
   drawPageDots();
+  drawHomeDots();
   needFlush = true;
 }
 
 // 覆盖层（来电 / 配对 / 到达特效）结束后回到原来的画面
 void restorePage() {
-  if (page == 0 && homeClockOn) { drawClockFace(); return; }   // 表盘页：回来还是表盘
+  if (page == 0 && homeSub == 1) { drawClockFace(); return; }   // 表盘页：回来还是表盘
   if (!markPageDirty()) drawWaiting(bleConnected && bleAuthed ? WAIT_READY : WAIT_NOLINK);
 }
 
@@ -2540,7 +2655,7 @@ void renderPage(int p) {
   page = p; sliding = false;
   if (p == 2) drawMusic();
   else if (p == 1) drawWeather();
-  else if (p == 0 && homeClockOn) drawClockFace();
+  else if (p == 0 && homeSub == 1) drawClockFace();
   else if (inNav) drawNavFrame();
   else drawWaiting(bleConnected ? WAIT_READY : WAIT_NOLINK);
   page = keep; sliding = ks;
@@ -2571,6 +2686,14 @@ bool slideBuffers() {
   return slideOld && slideNew;
 }
 
+// 开机就把滑动画布和表盘帧缓存分配好：不然第一次上下/左右滑要在触摸起手时 malloc 近 1.3MB，
+// 实测能让首帧卡 160ms，手指都抬起来了才反应过来，表现为“滑不动、弹回去”。
+void initSlideBuffers() {
+  slideBuffers();
+  if (!clockFrame)
+    clockFrame = (uint16_t *)heap_caps_malloc((size_t)LCD_WIDTH * LCD_HEIGHT * 2, MALLOC_CAP_SPIRAM);
+}
+
 // 准备滑动：存下屏幕上的旧画面，在画布上画好目标页面存起来
 bool slidePrepare(int target) {
   // 进天气页前先把"落在哪一屏"定下来，目标帧才能画对（缓存分配失败的分支也已经定过了）
@@ -2580,7 +2703,7 @@ bool slidePrepare(int target) {
   ensureChordHalf();
   if (fbBuf[1]) flushWait();                         // 等正在推的那帧推完，旧画面才完整
   memcpy(slideOld, shownFrame(), BYTES);
-  eraseDotsIn(slideOld, page == 1);
+  eraseDotsIn(slideOld, true);
   dotsOff = true;                                    // 目标帧不烤点，交给合成层画
   renderPage(target);
   dotsOff = false;
@@ -2613,31 +2736,61 @@ bool wxSlidePrepare(int step) {
   return true;
 }
 
-// 导航页上下滑：目标（时钟页 / 导航页）先画进 slideNew，流程和天气页子屏一样
+// 导航页上下滑：和天气页一样是循环翻页，两屏（导航 / 表盘）上下都切到另一边
 bool homeSlidePrepare(int step) {
-  if (step > 0 && homeClockOn) return false;         // 已经在时钟页，再上滑没东西
-  if (step < 0 && !homeClockOn) return false;        // 已经在导航页，再下滑没东西
   const size_t BYTES = (size_t)LCD_WIDTH * LCD_HEIGHT * 2;
+#if DBG_SLIDE
+  unsigned long _t0 = millis();
+#endif
   if (!slideBuffers()) return false;
   ensureChordHalf();
   if (fbBuf[1]) flushWait();
+#if DBG_SLIDE
+  unsigned long _t1 = millis();
+#endif
   memcpy(slideOld, shownFrame(), BYTES);
-  eraseDotsIn(slideOld, false);
-  bool keep = homeClockOn;
-  homeClockOn = step > 0;
-  dotsOff = true;
-  renderPage(0);
-  dotsOff = false;
-  memcpy(slideNew, gfx->getFramebuffer(), BYTES);
-  homeClockOn = keep;                                // 松手确认后才真正切换
-  homeSubTarget = step > 0 ? 1 : 0;
+  eraseDotsIn(slideOld, true);
+#if DBG_SLIDE
+  unsigned long _t2 = millis();
+#endif
+  int keep = homeSub;
+  int next = (keep + step + 2) % 2;                  // 和天气页一样循环：一直同方向滑就导航↔表盘来回
+  homeSub = next;
+  bool usedCache = false;
+  if (USE_CLOCK_FRAME_CACHE && next == 1 && clockFrameUsable()) {   // 表盘帧没变：直接用缓存，省掉一次全屏重画
+    memcpy(slideNew, clockFrame, BYTES);
+    usedCache = true;
+  } else {
+    dotsOff = true;
+    renderPage(0);
+    dotsOff = false;
+    memcpy(slideNew, gfx->getFramebuffer(), BYTES);
+  }
+  homeSub = keep;                                    // 松手确认后才真正切换
+  homeSubTarget = next;
   sliding = true;
   needFlush = false; frameIsMap = false;
+#if DBG_SLIDE
+  unsigned long _t3 = millis();
+  Serial.printf("[slide] prep next=%d cached=%d inNav=%d | wait=%lu old=%lu new=%lu | total=%lu\n",
+                next, (int)usedCache, (int)inNav, _t1 - _t0, _t2 - _t1, _t3 - _t2, _t3 - _t0);
+#endif
   return true;
 }
 
+#if DBG_SLIDE
+static unsigned long dbgComposeSum = 0;
+static int dbgComposeN = 0;
+#define DBG_SLIDE_T0() unsigned long _st0 = micros()
+#define DBG_SLIDE_END() do { dbgComposeSum += micros() - _st0; dbgComposeN++; } while (0)
+#else
+#define DBG_SLIDE_T0()
+#define DBG_SLIDE_END()
+#endif
+
 // 合成一帧：新页面已经进来 p 像素（盖在上面），旧页面往同方向退 30%、变暗，交界处一道阴影
 void slideCompose(int p) {
+  DBG_SLIDE_T0();
   const int W = LCD_WIDTH, H = LCD_HEIGHT;
   if (p < 0) p = 0;
   if (p > (dragHoriz ? W : H)) p = dragHoriz ? W : H;
@@ -2663,11 +2816,17 @@ void slideCompose(int p) {
       if (dragSign > 0) {                               // 新页面从左边进来
         int a = xa, b = min(p, xb);
         if (b > a) memcpy(row + a, n + (W - p) + a, (b - a) * 2);
-        for (int x = max(p, xa); x < xb; x++) row[x] = colK[x] >= 32 ? o[x - q] : dim565(o[x - q], colK[x]);
+        for (int x = max(p, xa); x < xb; x++) {
+          int ox = x - q;                               // 旧页退出屏幕的部分填黑，别读越界
+          row[x] = ox < 0 ? C_BLACK : (colK[x] >= 32 ? o[ox] : dim565(o[ox], colK[x]));
+        }
       } else {                                          // 新页面从右边进来
         int a = max(W - p, xa), b = xb;
         if (b > a) memcpy(row + a, n + (a - (W - p)), (b - a) * 2);
-        for (int x = xa; x < min(W - p, xb); x++) row[x] = colK[x] >= 32 ? o[x + q] : dim565(o[x + q], colK[x]);
+        for (int x = xa; x < min(W - p, xb); x++) {
+          int ox = x + q;
+          row[x] = ox >= W ? C_BLACK : (colK[x] >= 32 ? o[ox] : dim565(o[ox], colK[x]));
+        }
       }
       // 新页面前沿一道细亮边，看得出是一张“卡片”盖过来
       if (p > 1 && p < W - 1) {
@@ -2697,6 +2856,10 @@ void slideCompose(int p) {
         int dist = dragSign > 0 ? y - p : (H - p - 1) - y;
         uint32_t k = k0;
         if (p > 0 && dist < SH) k = k * (14 + dist * 18 / SH) / 32;
+        if (sy < 0 || sy >= H) {                              // 旧页已退出屏幕：填黑，别读越界
+          for (int x = xa; x < xb; x++) row[x] = C_BLACK;
+          continue;
+        }
         const uint16_t *o = slideOld + (size_t)sy * W;
         for (int x = xa; x < xb; x++) row[x] = k >= 32 ? o[x] : dim565(o[x], k);
       }
@@ -2704,18 +2867,27 @@ void slideCompose(int p) {
   }
   // 拖动时新旧两帧各自烤着自己那一套指示点，直接合成会叠成两套（底部出现 6 个点）。
   // 先把指示区擦干净，再按「将要落到的那一页」重画一套。
-  int activePage = wxSlideTarget >= 0 ? page : dragTarget;
+  int activePage = (wxSlideTarget >= 0 || homeSubTarget >= 0) ? page : dragTarget;
   if (dragging) {
-    drawPageDotsAt(activePage);                        // 两帧都不带点，直接画一套即可
+    // 目标帧是表盘页时同样不画点，免得滑回表盘的那一下闪出三点
+    if (!(activePage == 0 && (homeSub == 1 || homeSubTarget == 1)))
+      drawPageDotsAt(activePage);                      // 两帧都不带点，直接画一套即可
     if (wxSlideTarget >= 0) drawWxDotsAt(wxSlideTarget);
+    if (homeSubTarget >= 0) drawHomeDotsAt(homeSubTarget);
   }
   flushAsync();                                         // 两块画布轮流：推这一帧的同时画下一帧
+  DBG_SLIDE_END();
   needFlush = false; frameIsMap = false;
 }
 
 // 换页完成
 void slideCommit() {
   const size_t BYTES = (size_t)LCD_WIDTH * LCD_HEIGHT * 2;
+#if DBG_SLIDE
+  if (dbgComposeN) Serial.printf("[slide] commit %d frames, avg compose %lu us\n",
+                                 dbgComposeN, dbgComposeSum / dbgComposeN);
+  dbgComposeSum = 0; dbgComposeN = 0;
+#endif
   sliding = false; dragging = false;
   if (wxSlideTarget >= 0) {                        // 天气子视图上下滑：页面不变，只换子视图
     wxDetail = wxSlideTarget;
@@ -2729,18 +2901,22 @@ void slideCommit() {
     return;
   }
   if (homeSubTarget >= 0) {                        // 导航页上下滑：在表盘和导航之间落定
-    homeClockOn = homeSubTarget == 1;
+    homeSub = homeSubTarget;
     homeSubTarget = -1;
     pageAt = millis();
-    memcpy(gfx->getFramebuffer(), slideNew, BYTES);
-    drawPageDots();
+    if (homeSub == 1) {
+      drawClockFace();                             // 表盘落地整屏重画：合成帧偶发残留首页画面，重画最稳
+    } else {
+      memcpy(gfx->getFramebuffer(), slideNew, BYTES);
+      drawPageDots(); drawHomeDots();
+    }
     needFlush = true; frameIsMap = false;
     return;
   }
   page = dragTarget;
   pageAt = millis();
   memcpy(gfx->getFramebuffer(), slideNew, BYTES);
-  drawPageDots(); drawWxDots();
+  drawPageDots(); drawWxDots(); drawHomeDots();
   needFlush = true; frameIsMap = false;
   if (page == 2) {
     onWaitScreen = false; musicDirty = true; queueEvent("T,M,Q");
@@ -2757,8 +2933,13 @@ void slideCommit() {
 
 // 没换成：回到原页面
 void slideCancel() {
+#if DBG_SLIDE
+  if (dbgComposeN) Serial.printf("[slide] cancel %d frames, avg compose %lu us\n",
+                                 dbgComposeN, dbgComposeSum / dbgComposeN);
+  dbgComposeSum = 0; dbgComposeN = 0;
+#endif
   sliding = false; dragging = false;
-  homeSubTarget = -1;                              // 导航页子页没滑够：homeClockOn 本来就没改
+  homeSubTarget = -1;                              // 导航页子页没滑够：homeSub 本来就没改
   if (wxSlideTarget >= 0) {                        // 天气子视图没滑够：弹回当前子视图
     wxSlideTarget = -1;
     wxDirty = true;
@@ -8705,7 +8886,7 @@ void animateRing() {
 // 按当前全部状态画一整帧导航画面
 void drawNavFrame() {
   onWaitScreen = false;                                 // v3.6 离开首页，猫猫不再动
-  if (mapModeActive()) { drawMapFrame(); return; }      // v2.0 小地图
+  if (mapModeActive()) { drawMapFrame(); drawHomeDots(); return; }   // v2.0 小地图
   viewInit = false;
   if (cruiseOn) {                                       // v4.8 巡航但还没有地图：只显示车速和测速
     gfx->fillScreen(C_BLACK);
@@ -8714,6 +8895,7 @@ void drawNavFrame() {
     drawStatus();
     drawSpeedBlock(over);
     printCentered("CRUISE", CX, 300, 4, C_CYAN);
+    drawHomeDots();
     needFlush = true;
     return;
   }
@@ -8751,6 +8933,7 @@ void drawNavFrame() {
   drawTextImg(0, lanes ? ROAD_Y_LANE : ROAD_Y, 0xDD);
   drawTextImg(1, BOTTOM_Y, 0x99);                      // v1.7.3：常驻显示
   drawNavHints(128);                                    // v5.0
+  drawHomeDots();
   needFlush = true;
 }
 
@@ -8828,6 +9011,14 @@ void handleText(const String &m) {
         if (onWaitScreen && !sliding) { drawHomeClock(); needFlush = true; }
         else if (inNav) navDirty = true;
       }
+    }
+    return;
+  }
+  if (m.startsWith("#dt,")) {                           // v7.9 日期：星期（0 = 周日）和日，表盘下方显示
+    int wd = -1, d = 0;
+    if (sscanf(m.c_str(), "#dt,%d,%d", &wd, &d) == 2 && wd >= 0 && wd < 7 && d >= 1 && d <= 31) {
+      clockWday = wd; clockDay = d;
+      if (page == 0 && homeSub == 1) drawClockFace();
     }
     return;
   }
@@ -9142,6 +9333,7 @@ void setup() {
   gfx->flush();
   initRotSpan();                                                    // v6.4 任意角度用
   initDoubleBuffer();                                               // v2.2 双缓冲 + 核心 0 刷屏
+  initSlideBuffers();                                               // 预分配滑动画布，首滑不卡
   helperInit();                                                     // v5.7 另一个核心帮忙画底图
 
   if (bootBrand != BootAnimation::Off && gfx->getFramebuffer()) {
@@ -9306,15 +9498,11 @@ void loop() {
   slideTick();                                         // 非阻塞换页动画推进
   musicTick();
   weatherTick();                                       // v5.3 天气页
-  if (inNav && navDirty && !fxOn && !callOn && !pairOn && page == 0 && !sliding && !homeClockOn) {
+  if (inNav && navDirty && !fxOn && !callOn && !pairOn && page == 0 && !sliding && homeSub == 0) {
     drawNavFrame();
     navDirty = false;
   }
-  // 表盘页：秒针每 0.25 秒走一格，画面只在表盘页重画
-  if (homeClockOn && page == 0 && !sliding && !dragging && !callOn && !pairOn && !fxOn) {
-    static unsigned long lastFaceDraw = 0;
-    if (millis() - lastFaceDraw >= 250) { lastFaceDraw = millis(); drawClockFace(); }
-  }
+
 
   // 5. 导航中长时间收不到任何消息 → 数据中断提示
   if (inNav && conn && !fxOn && !callOn && !pairOn && page == 0 && !sliding && !staleShown && millis() - lastRxMs > STALE_MS) {

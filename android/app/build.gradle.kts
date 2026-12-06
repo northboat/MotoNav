@@ -75,6 +75,11 @@ android {
         checkReleaseBuilds = false
         abortOnError = false
     }
+
+    // APP_VERSION 从 BuildConfig.VERSION_NAME 取，AGP 8 起默认不生成 BuildConfig
+    buildFeatures {
+        buildConfig = true
+    }
 }
 
 kotlin {
