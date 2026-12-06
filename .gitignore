@@ -6,6 +6,7 @@ output/
 **/.local/
 **/.build/
 **/build/
+!scripts/build/
 **/dist/
 **/local.properties
 **/personal.properties
