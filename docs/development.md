@@ -178,18 +178,126 @@ PKG=com.motonav.u070faff9f9ff402ca96482fdcfb548da
 "$ADB" shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1
 ```
 
-## 5. 调试手段
+## 5. 脚本目录
 
-| 手段 | 用法 |
-| --- | --- |
-| 指令日志 | `motonav.ino` 顶部 `#define DEBUG_SERIAL 1`，串口打印每条收到的指令 |
-| 滑动计时 | `#define DBG_SLIDE 1`（默认注释掉），打印起手耗时、每帧合成耗时、`inNav` 等现场值 |
-| 帧率/传输速度 | App 侧统计后回传，可在 App 界面查看 |
-| 画面单独重画 | 在表盘/首页等函数入口加临时 `Serial.printf`，确认有没有被别的层覆盖 |
+仓库里的脚本按用途分成两组，不要混放：
 
-`DBG_SLIDE` 的宏和计时代码保留在源文件里（`DBG_SLIDE_T0/END`），排查卡顿时取消注释即可，不要删。
+```
+scripts/
+├── build/                       构建与打包（产出 App / 固件）
+│   ├── build.bat                Windows 双击入口，转调 build.ps1
+│   ├── build.ps1                Windows 一键打包 Android App
+│   ├── build.sh                 macOS 一键打包 Android App
+│   └── firmware-build.ps1       编译并烧录 ESP32 固件
+└── debug/                       固件调试与截图（只在抓图时需要）
+    ├── shots.py                 逐页抓图的主入口：注入数据 -> 切页 -> snap -> 读回 -> PNG
+    ├── snap.py                  单条串口命令工具
+    ├── fetch_snaps.py           只把 flash 里已有的帧读回并转 PNG
+    └── shot.py                  早期单页抓图脚本，保留备查
+```
 
-## 6. 本次迭代踩过的坑（都是真机验证过的）
+`build/` 里的脚本负责产出安装包和烧录固件；`debug/` 里的 Python 脚本只跟串口和 flash 数据打交道，需要额外安装 Python 依赖。
+
+调试脚本依赖：
+
+```sh
+python3 -m pip install pyserial pillow esptool
+```
+
+`shots.py` 的 `--flash` 还需要 `arduino-cli` 在 PATH 里；只用 `snap` / `fetch_snaps` 时不需要。
+
+## 6. 发布版固件与调试版固件
+
+区别只有一个编译宏 `DBG_SNAP`。源码里写的是：
+
+```cpp
+#ifndef DBG_SNAP
+#define DBG_SNAP 0
+#endif
+```
+
+- **发布版（平时用、发布用）**：`DBG_SNAP=0`。`#if DBG_SNAP` 整段——快照写入、`snap` / `snapinfo` / `state` / `page` / `sub` / `text` / `img` 等串口调试命令——在预处理阶段就不参与编译。不占 flash、不占 RAM，运行时也不响应任何调试命令。**不需要改源码，也不需要注释代码。**
+- **调试版（只为抓图）**：编译命令加 `-DDBG_SNAP=1`，源码一个字不动。编译产物里多出上述命令，`snap` 才能把当前帧写进 flash 分区。
+
+体积差（175 板，2026-12 实测）：
+
+| 构建 | flash | 静态 RAM |
+| --- | --- | --- |
+| 发布版（`DBG_SNAP=0`） | 1256011 B | 87276 B |
+| 调试版（`DBG_SNAP=1`） | 1258795 B | 91396 B |
+
+约 2.7 KB flash、4.1 KB RAM，且只存在于带 `-D` 的那次构建。
+
+### 怎么构建
+
+发布版——正常走构建脚本，不带任何调试参数：
+
+```sh
+# Android App
+./scripts/build/build.sh                       # macOS
+# Windows 双击 scripts/build/build.bat
+
+# 固件（Windows 有 PowerShell 时）
+pwsh ./scripts/build/firmware-build.ps1 -Board 175
+# 等价的 arduino-cli 命令不要加 --build-property ... DBG_SNAP
+```
+
+调试版——用 `shots.py --flash`，它会自动带 `-DDBG_SNAP=1` 编译、烧录，然后接着抓图：
+
+```sh
+python3 scripts/debug/shots.py /dev/cu.usbmodem1101 -o shots --flash
+```
+
+抓完再跑一次普通的固件编译烧录，设备就回到发布态。因为源码里的 `DBG_SNAP` 从来没被打开过，所以不存在"忘了改回去"的情况。判断设备当前是不是发布态：串口发 `snapinfo`，发布版不会有任何回应。
+
+## 7. 调试脚本怎么用
+
+### `shots.py` —— 逐页抓图
+
+```sh
+# 一条命令：编译调试版固件 -> 烧录 -> 注入演示数据 -> 逐页抓图
+python3 scripts/debug/shots.py /dev/cu.usbmodem1101 -o shots --flash
+
+# 设备上已经是调试版，只补抓某几页
+python3 scripts/debug/shots.py /dev/cu.usbmodem1101 -o shots --only nav,weather
+
+# 已有调试版且只想读回，不重新编译烧录
+python3 scripts/debug/shots.py /dev/cu.usbmodem1101 -o shots --no-sync
+```
+
+常用参数：`-o` 输出目录、`--only` 指定场景（逗号分隔）、`--flash` 先编译烧录、`--board 175|185b`、`--baud` 串口波特率（默认 921600）、`--no-sync` 跳过源码拷贝。
+
+场景包括 `ready`、`clock`、`nav`、`weather`、`rainair`、`alerts`、`music`、`cruise`。每次抓图前脚本会注入演示数据（文字位图、`#W` / `#WX` 报文、连接状态），**重复运行的结果一致**；但真实导航页不要用它注入，直接接手机导航后用下面的 `snap.py` 抓当前帧。
+
+### `snap.py` —— 单条串口命令
+
+```sh
+python3 scripts/debug/snap.py /dev/cu.usbmodem1101 state      # 看连接/导航/地图状态
+python3 scripts/debug/snap.py /dev/cu.usbmodem1101 snapreset  # 帧序号归零
+python3 scripts/debug/snap.py /dev/cu.usbmodem1101 snap       # 存当前帧
+python3 scripts/debug/snap.py /dev/cu.usbmodem1101 snapinfo   # 看分区与槽位
+```
+
+可用命令：`state`、`snap`、`snapreset`、`snapinfo`、`page 0/1/2`、`sub 0/1`、`wx 0/1/2`、`link 0/1`、`nav`、`wait`、`cruise 0/1`、`text <原始 BLE 文本>`、`img <slot> <w> <h> <len>`。其中 `text` 直接喂手机协议原文（如 `#T,1440,0`、`#x,0`），`img` 后跟原始字节，用来灌字体位图。
+
+### `fetch_snaps.py` —— 只读回
+
+```sh
+python3 scripts/debug/fetch_snaps.py /dev/cu.usbmodem1101 -n 3 -o shots
+python3 scripts/debug/fetch_snaps.py /dev/cu.usbmodem1101 -n 1 --keep-raw
+```
+
+适合"已经发过几次 `snap`，只想把 flash 里的帧倒出来"的场景。`--keep-raw` 额外保留原始 `.bin`。
+
+### 抓图的数据格式
+
+单帧位置在 ffat 分区 `0x610000`，每帧占 438272 字节（4KB 对齐槽位，槽内前 434312 字节有效，最多 23 帧），RGB565 **小端**。分区擦除要求 offset 和 length 都按 4KB 对齐，所以槽位比实际帧大。
+
+文字栏（路名、歌名、地名等）是手机侧渲染的 4 位灰度位图，`shots.py` 用 `img <slot> <w> <h> <len>` + 原始字节直接灌进固件，单张上限 8192 字节。抓图时如果某页出现不该有的提示条（例如导航页左上角橙色 `GPS` 斜杠），说明对应状态位被固件自己置位了；在场景里补一条 `text #x,0` 这类报文显式清掉，别用改固件的方式绕过。
+
+连续快速发 `snap` 会撞上双缓冲推送，抓到撕裂帧（上半白、下半旧画面）；每次抓图之间留 1.5 秒以上。
+
+## 8. 本次迭代踩过的坑（都是真机验证过的）
 
 1. **滑动合成越界**：旧页偏移 `sy = y ± q`、`o[x ± q]` 会走出缓冲，读到 PSRAM 里别的对象 → 随机花屏/横条。越界部分必须填黑。
 2. **跨分钟重画和合成长抢画布**：`clockTick()` 只看 `homeSub` 就整屏重画，滑动中会把合成帧打花。现在滑动/来电/配对/特效期间一律跳过，交给 `slideCommit()` / `restorePage()` 补画。
@@ -199,8 +307,11 @@ PKG=com.motonav.u070faff9f9ff402ca96482fdcfb548da
 6. **固件断连会清导航状态**：BLE 一断就 `resetNavState()`（`inNav = false`），此时首页回到等待画面是**正确行为**，不是渲染 bug；判断这类问题先看 `DBG_SLIDE` 打出的 `inNav`。
 7. **装错包名**：直接 `assembleDebug` 会得到 `com.example.motonav`，在手机上成为第二个 App。认准 `personal.properties` 里的包名 + release 签名。
 8. **固件版本号不是功能版本号**：`FW_VERSION` 由板级给出，适配固件时不要改它。
+9. **天气子页弹回放出首页动画**：和第 3 条同源。`drawWeather()` 把 `onWaitScreen = false` 写在 `drawWeatherExtra()` 之后，天气第 2/3 子页从那个分支提前 return，标志没清；从天气往首页滑一半再弹回时，`slidePrepare()` 里的 `drawWaiting()` 已经把它打开，`animateCat()` 就把骑手/猫猫画进天气帧。现在 `drawWeather()` 一进来就关动画，`slideCancel()` 弹回天气/音乐页时也强制关一次。
 
-## 7. 提交与发布
+判断这类"滑一半弹回冒出猫猫"的问题，先查 `onWaitScreen` 在**所有**页面绘制路径上是否都被正确关闭，尤其是那些有提前 `return` 的分支（`drawWeatherExtra()`、`drawMusic()` 等），而不是只看 `slideCancel()`。
+
+## 9. 提交与发布
 
 提交信息统一单行、按类型挑一个前缀（无 TAPD 单号，所以不带单号）：
 

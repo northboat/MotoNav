@@ -47,7 +47,7 @@ arduino-cli core install esp32:esp32@3.3.10 2>&1 | tee /tmp/arduino-core-install
 
 ### 1.3 Android SDK
 
-仓库根目录的 `build.bat` / `build.ps1` 是 Windows 脚本；在 macOS 上直接装 Android SDK 命令行工具并用 Gradle Wrapper 构建。
+`scripts/build/build.bat` / `scripts/build/build.ps1` 是 Windows 脚本；macOS 用 `scripts/build/build.sh` 一键构建，也可以自己装 Android SDK 命令行工具后用 Gradle Wrapper 构建。
 
 ```sh
 brew install --cask android-commandlinetools
@@ -145,7 +145,8 @@ firmware/
   boards/moto-185b/       板级层：ST77916 圆形面板 / BQ27220 电量计 / CST816 触摸
     moto-185b.ino         板级实现（主 sketch）
     board_pins.h panel.h panel_init.h panel_scale.h
-  build.ps1               Windows 一键构建（产出 dist/ 资产）
+  scripts/build/build.ps1       Windows 一键打包 Android App
+  scripts/build/firmware-build.ps1  Windows 一键构建固件（产出 dist/ 资产）
   third_party/            Arduino 库，编译时用 --libraries 指向这里
 ```
 
@@ -161,7 +162,7 @@ firmware/
 
 ### 3.2 构建命令
 
-Arduino 构建参数来自 `firmware/build.ps1` 和仓库原有的 16MB 分区方案。本机没有 PowerShell，因此用等价的 shell 命令构建；两块板只差 `BOARD`。
+Arduino 构建参数来自 `scripts/build/firmware-build.ps1` 和仓库原有的 16MB 分区方案。本机没有 PowerShell，因此用等价的 shell 命令构建；两块板只差 `BOARD`。
 
 ```sh
 cd /Users/northboat/Workspace/MotoNav/firmware
@@ -185,7 +186,7 @@ arduino-cli compile \
   "$PWD/$SKETCH" 2>&1 | tee /tmp/motonav-build-$BOARD.log
 ```
 
-1.85B 的面板有两个批次，`boards/moto-185b/board_pins.h` 里的 `LCD_INIT_VARIANT` 控制初始化序列：`0` = 开机读面板 ID 自动选择（默认），`1` / `2` = 强制指定。Windows 上用 `build.ps1 -Board 185b -PanelVariant 2` 会自动替换这个宏。
+1.85B 的面板有两个批次，`boards/moto-185b/board_pins.h` 里的 `LCD_INIT_VARIANT` 控制初始化序列：`0` = 开机读面板 ID 自动选择（默认），`1` / `2` = 强制指定。Windows 上用 `scripts/build/firmware-build.ps1 -Board 185b -PanelVariant 2` 会自动替换这个宏。
 
 当前参考结果：
 
