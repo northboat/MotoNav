@@ -147,10 +147,10 @@ timeout 4 cat /dev/cu.usbmodem1101 | tr -d '\000' | head -c 300
 ```sh
 ESPTOOL=/Users/northboat/.espressif/python_env/idf5.4_py3.12_env/bin/esptool.py
 "$ESPTOOL" -p /dev/cu.usbmodem1101 -b 921600 write_flash 0x0 \
-  /Users/northboat/Workspace/MotoNav/Release/motonav-7.8.11-esp32s3-175-full.bin
+  /Users/northboat/Workspace/MotoNav/release/motonav-8.4.1-ESP32S3-7.8.11-175-full.bin
 ```
 
-`moto-175.ino.merged.bin`（16MB，含 bootloader + 分区表 + app）就是整片包，直接写到 `0x0`。
+`motonav-8.4.1-ESP32S3-7.8.11-175-full.bin` 来自 `firmware/dist/moto-175/panel0/..._full_0x0.bin`，含 bootloader + 分区表 + app，直接写到 `0x0`。
 
 ## 4. 覆盖安装 APK
 
@@ -161,7 +161,7 @@ ADB=/Users/northboat/Library/Android/sdk/platform-tools/adb     # 不在 PATH �
 PKG=com.motonav.u070faff9f9ff402ca96482fdcfb548da
 
 "$ADB" devices -l
-"$ADB" install -r /Users/northboat/Workspace/MotoNav/Release/motonav-8.4.1-android.apk
+"$ADB" install -r /Users/northboat/Workspace/MotoNav/release/motonav-8.4.1-android.apk
 "$ADB" shell dumpsys package "$PKG" | grep -E "versionName|firstInstallTime|lastUpdateTime"
 ```
 
@@ -323,17 +323,18 @@ python3 scripts/debug/fetch_snaps.py /dev/cu.usbmodem1101 -n 1 --keep-raw
 
 一个提交只做一类事；确实混合了就拆成多个提交，不要把三条压进一个提交的多行里。
 
-发布资产放 `Release/`（`*.apk`、`*.bin` 已被 `.gitignore` 忽略，不会进仓库）：
+发布资产放 `release/`（`*.apk`、`*.bin` 已被 `.gitignore` 忽略，不会进仓库）：
 
 ```sh
-cp firmware/.build/175/output/moto-175.ino.merged.bin \
-   Release/motonav-7.8.11-esp32s3-175-full.bin
+cp firmware/dist/moto-175/panel0/MotoNav_1.75_v7.8.11-qweather_panel0_full_0x0.bin \
+   release/motonav-8.4.1-ESP32S3-7.8.11-175-full.bin
 cp android/app/build/outputs/apk/release/app-release.apk \
-   Release/motonav-8.4.1-android.apk
+   release/motonav-8.4.1-android.apk
 
-cd Release
-shasum -a 256 motonav-8.4.1-android.apk motonav-7.8.11-esp32s3-175-full.bin \
+cd release
+shasum -a 256 motonav-8.4.1-android.apk \
+  motonav-8.4.1-ESP32S3-7.8.11-175-full.bin \
   factory-esp32s3-32mb-2026-12-03.bin Application-info.txt > SHA256SUMS
 ```
 
-改名规则：`motonav-<固件版本或 App 版本>-<平台>-<板型>-<用途>.bin/apk`，与 `Release/` 里现有文件保持一致。
+改名规则：APK 用 `motonav-<App 版本>-android.apk`；固件整片包用 `motonav-<App 版本>-ESP32S3-<固件版本号>-<板型>-full.bin`，固件版本号不带板型后缀，板型写 `175` / `185b`，与 `release/` 里现有文件保持一致。

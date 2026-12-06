@@ -9424,7 +9424,7 @@ void setup() {
 // USB CDC 传 434KB 会中途卡死，所以走 flash。
 //
 // 默认关闭：正常编译和发布完全不受影响，不需要改这里。
-// 抓展示截图时用 -DDBG_SNAP=1 编译即可（scripts/shots.py --flash 已封装好）。
+// 抓展示截图时用 -DDBG_SNAP=1 编译即可（scripts/debug/shots.py --flash 已封装好）。
 #ifndef DBG_SNAP
 #define DBG_SNAP 0
 #endif

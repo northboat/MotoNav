@@ -441,11 +441,12 @@ COMP="$PKG/com.example.motonav.AmapNotifyListener"
 | 文件 | 说明 |
 | --- | --- |
 | `motonav-8.4.1-android.apk` | 已签名的个人版 Android APK |
-| `motonav-7.8.11-esp32s3-175-full.bin` | 1.75 寸 ESP32-S3 固件完整镜像，烧录到 `0x0` |
-| `motonav-7.8.11-185b-esp32s3-full.bin` | 1.85B 圆形屏固件完整镜像（按面板批次分 `panel0` / `panel1` / `panel2`），烧录到 `0x0` |
-| `factory-esp32s3-32mb-2026-12-03.bin` | 本机 ESP32-S3 出厂系统完整备份，32MB |
+| `motonav-8.4.1-ESP32S3-7.8.11-175-full.bin` | 1.75 寸 ESP32-S3 固件完整镜像，烧录到 `0x0` |
+| `factory-esp32s3-32mb-2026-12-03.bin` | 本机 ESP32-S3 出厂系统完整备份，32MB；不是项目构建产物 |
 | `Application-info.txt` | APK 包名和签名 SHA1 |
 | `SHA256SUMS` | 上述文件的 SHA-256 校验和 |
+
+当前 `release/` 未包含 1.85B 完整镜像。需要时用 `scripts/build/firmware-build.ps1 -Board 185b -PanelVariant 0/1/2` 构建，按面板批次命名，例如 `motonav-8.4.1-ESP32S3-7.8.11-185b-full.bin`。
 
 出厂备份原件仍保留在：
 
@@ -453,6 +454,6 @@ COMP="$PKG/com.example.motonav.AmapNotifyListener"
 /Users/northboat/Workspace/ESP/factory-esp32s3-32mb-2026-12-03.bin
 ```
 
-上传 GitHub Release 时把前三个二进制文件、`Application-info.txt` 和 `SHA256SUMS` 作为 Assets 上传即可。用户下载后可用 `shasum -a 256 -c SHA256SUMS` 校验。
+上传 GitHub Release 时把 APK、1.75 固件完整镜像、`Application-info.txt` 和 `SHA256SUMS` 作为 Assets 上传即可；出厂备份按需保留，不算项目固件包。用户下载后可用 `shasum -a 256 -c SHA256SUMS` 校验。
 
 APK 的签名绑定了上述包名和 SHA1；如果你重新生成签名，高德 Key 必须用新的包名和 SHA1 重新申请。
