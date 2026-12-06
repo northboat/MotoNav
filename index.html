@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MotoNav · 圆屏骑行导航</title>
+<meta name="description" content="Android 手机 + ESP32-S3 圆屏的骑行导航项目：导航、天气与音乐控制。">
+<style>
+:root{
+  color-scheme:dark;
+  --bg:#080e18;
+  --bg2:#0b1420;
+  --card:#111c2b;
+  --line:#1e2e42;
+  --text:#edf4fc;
+  --muted:#a3b5cb;
+  --cyan:#4ce6ec;
+  --green:#5ce39a;
+  --amber:#ffce6b;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0;background:radial-gradient(1200px 700px at 50% -10%,#12283a 0%,var(--bg) 55%) no-repeat,var(--bg);
+  color:var(--text);font:16px/1.75 "Microsoft YaHei","PingFang SC",system-ui,-apple-system,sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+main{max-width:1160px;margin:auto;padding:28px 24px 72px}
+a{color:var(--cyan);text-decoration:none}
+a:hover{text-decoration:underline}
+nav{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:24px}
+nav b{font-size:23px;letter-spacing:1px}
+nav b i{color:var(--cyan);font-style:normal}
+.tag{color:var(--cyan);font-size:12px;letter-spacing:2.4px;text-transform:uppercase;font-weight:600}
+h1{font-size:clamp(30px,5.2vw,56px);line-height:1.22;margin:14px 0 10px;letter-spacing:-.5px}
+h2{font-size:27px;margin:0 0 10px}
+h3{font-size:18px;margin:0 0 6px}
+p{color:var(--muted);margin:8px 0 16px}
+.note{font-size:13px;color:#8fa3ba}
+.lead{max-width:720px}
+
+.hero{display:grid;grid-template-columns:1.15fr .85fr;gap:36px;align-items:center;margin-bottom:8px}
+.watch{position:relative;justify-self:center;filter:drop-shadow(0 24px 60px rgba(76,230,236,.22))}
+.watch img{width:min(420px,78vw);display:block;border-radius:50%;background:#000}
+.watch::after{
+  content:"";position:absolute;inset:-14px;border-radius:50%;
+  border:1px solid rgba(76,230,236,.22);
+}
+.section{margin-top:66px}
+.grid{display:flex;flex-wrap:wrap;gap:18px;justify-content:center}
+.grid>*{flex:0 1 calc((100% - 36px)/3);min-width:0}
+.card{
+  background:linear-gradient(180deg,#13202f,#0e1826);
+  border:1px solid var(--line);border-radius:20px;overflow:hidden;
+  transition:transform .18s ease,border-color .18s ease;
+}
+.card:hover{transform:translateY(-3px);border-color:#2c4a66}
+.card .shot{padding:16px 16px 0;background:radial-gradient(circle at 50% 35%,#0d1a26,#080f18)}
+.card .shot img{width:100%;display:block;border-radius:50%;cursor:zoom-in}
+.body{padding:14px 18px 18px}
+.body p{font-size:14px;margin:0;color:var(--muted)}
+.badge{display:inline-block;background:#123840;color:#8ef5f5;padding:3px 9px;border-radius:20px;font-size:12px;margin-bottom:10px;font-weight:600}
+.badge.photo{background:#2a2a16;color:var(--amber)}
+
+.install{display:grid;grid-template-columns:1.05fr 1fr;gap:0;background:var(--card);border:1px solid var(--line);border-radius:24px;overflow:hidden}
+.install img{width:100%;height:100%;max-height:560px;object-fit:cover;display:block}
+.install-photo{min-height:520px;display:grid;place-items:center;background:repeating-linear-gradient(45deg,#0e1826,#0e1826 12px,#111d2c 12px,#111d2c 24px);color:#8095ad;font-size:14px;letter-spacing:1px}
+.install .body{padding:34px}
+.install .body img.mount-ref{width:100%;max-width:260px;height:auto;object-fit:contain;display:block;border-radius:12px;margin:12px 0 8px}
+
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.steps div{background:var(--card);border:1px solid var(--line);padding:22px;border-radius:18px}
+.steps b{color:var(--cyan);display:block;margin-bottom:6px;font-size:13px;letter-spacing:1px}
+.steps p{margin:0;font-size:14px}
+
+footer{border-top:1px solid var(--line);padding-top:24px;margin-top:64px;color:var(--muted);font-size:13px;line-height:1.9}
+footer strong{color:#ffd9d9}
+
+#lb{position:fixed;inset:0;background:rgba(3,8,14,.92);display:none;place-items:center;padding:24px;z-index:50;cursor:zoom-out}
+#lb.on{display:grid}
+#lb img{width:min(86vh,86vw);border-radius:50%;background:#000;box-shadow:0 0 90px rgba(76,230,236,.25)}
+
+@media(max-width:860px){
+  .hero{grid-template-columns:1fr;gap:22px}
+  .watch{order:-1}
+  .steps,.install{grid-template-columns:1fr}
+  .grid>*{flex:0 1 calc((100% - 18px)/2)}
+  main{padding:20px 16px 48px}
+  .section{margin-top:46px}
+}
+@media(max-width:560px){
+  .grid>*{flex:1 1 100%}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body><main>
+
+<nav>
+  <b>MotoNav<i>.</i></b>
+  <a href="README.md">安装与源码说明 ↗</a>
+</nav>
+
+<section class="hero">
+  <div>
+    <p class="note">AI 辅助开发 · 个人验证与迭代 · 仅限非商业使用</p>
+    <span class="tag">Android + ESP32-S3 · App 8.4.1 / Firmware 7.8.11</span>
+    <h1>把导航、天气和音乐<br>放进一块小圆屏。</h1>
+    <p class="lead">手机处理路线与数据，车把上的圆屏呈现沿途信息。面向愿意自行配置和打包的骑行爱好者。</p>
+    <p class="note">界面图均由固件从 466×466 帧缓冲导出后裁成圆形；导航与巡航页来自手机连接后的真实数据，其余页面为演示注入的示例值。</p>
+  </div>
+  <div class="watch"><img src="docs/assets/screens/round/nav.png" alt="导航界面：转向箭头、剩余距离与路名" data-zoom></div>
+</section>
+
+<section class="section install">
+  <div class="install-photo">车把安装实拍 · 待补充</div>
+  <div class="body">
+    <span class="badge photo">安装照片</span>
+    <h2>车把上的另一种选择</h2>
+    <p>将独立圆屏安装在车把附近，让路线提示融入车辆仪表区域。安装实拍待补充。</p>
+    <img class="mount-ref" src="docs/assets/photos/phone-mount-reference.jpg" alt="手机支架套装参考：手机背贴与车把底座">
+    <p class="note">手机支架参考：背贴 + 车把底座，旋转取放。仅为安装方式示意，不代表推荐特定品牌。</p>
+    <p>本项目介绍使用微雪 ESP32-S3-Touch-AMOLED-1.75 圆屏，分辨率 466×466。</p>
+  </div>
+</section>
+
+<section class="section">
+  <span class="tag">On the device</span>
+  <h2>八块屏，覆盖骑行途中要做的事</h2>
+  <p>导航、天气、音乐三页横向滑动切换；首页上滑是全屏表盘，天气页上下滑是降水与预警。导航与巡航图来自手机连接后的真实导航，其余为演示数据；全部由帧缓冲导出后裁成圆形。</p>
+  <div class="grid">
+    <article class="card"><div class="shot"><img src="docs/assets/screens/round/nav.png" alt="导航" data-zoom></div><div class="body"><span class="badge">导航</span><h3>路线，抬眼可见</h3><p>真实导航中截取：转向箭头、剩余距离、路线、车速与外圈行程环。</p></div></article>
+    <article class="card"><div class="shot"><img src="docs/assets/screens/round/weather.png" alt="天气主页" data-zoom></div><div class="body"><span class="badge">天气</span><h3>关注接下来几小时</h3><p>实况温度、天气图标与未来五小时逐小时预报。</p></div></article>
+    <article class="card"><div class="shot"><img src="docs/assets/screens/round/rainair.png" alt="降水与空气" data-zoom></div><div class="body"><span class="badge">降水 / 空气</span><h3>两小时内的雨</h3><p>短时降水柱状图与空气质量指数，在一页里看完。</p></div></article>
+    <article class="card"><div class="shot"><img src="docs/assets/screens/round/alerts.png" alt="天气预警" data-zoom></div><div class="body"><span class="badge">预警</span><h3>官方预警摘要</h3><p>预警级别、影响范围与提示，详情仍在手机上查看。</p></div></article>
+    <article class="card"><div class="shot"><img src="docs/assets/screens/round/music.png" alt="音乐控制" data-zoom></div><div class="body"><span class="badge">音乐</span><h3>随手切换音乐</h3><p>曲目与歌手，上一首、播放/暂停、下一首三个大按钮。</p></div></article>
+    <article class="card"><div class="shot"><img src="docs/assets/screens/round/clock.png" alt="全屏表盘" data-zoom></div><div class="body"><span class="badge">表盘</span><h3>停下来，就是一块表</h3><p>首页上滑切换，刻度、指针、星期与日期。</p></div></article>
+    <article class="card"><div class="shot"><img src="docs/assets/screens/round/cruise.png" alt="巡航" data-zoom></div><div class="body"><span class="badge">巡航</span><h3>没有路线也能看速度</h3><p>未规划路线时的车速与巡航状态。</p></div></article>
+    <article class="card"><div class="shot"><img src="docs/assets/screens/round/ready.png" alt="启动就绪" data-zoom></div><div class="body"><span class="badge">启动</span><h3>开机，准备出发</h3><p>像素风骑手动画、时间与手机连接状态。</p></div></article>
+  </div>
+</section>
+
+<section class="section">
+  <span class="tag">Map styles</span>
+  <h2>六种地图风格</h2>
+  <p>同一段真实导航路线，切到不同地图配色再截图。路名与提示来自手机推送的真实数据，底图只显示色块与网格，不代表完整街道地图。</p>
+  <div class="grid">
+    <article class="card"><div class="shot"><img src="docs/assets/screens/round/map-classic.png" alt="原版地图风格" data-zoom></div><div class="body"><span class="badge">原版</span><h3>深色底图</h3><p>最克制的默认配色，路线与转向提示最醒目。</p></div></article>
+    <article class="card"><div class="shot"><img src="docs/assets/screens/round/map-vice.png" alt="罪恶都市地图风格" data-zoom></div><div class="body"><span class="badge">罪恶都市</span><h3>暖色街区</h3><p>暖沙色地面配粉紫路线，偏游戏化。</p></div></article>
+    <article class="card"><div class="shot"><img src="docs/assets/screens/round/map-gta.png" alt="GTA5 地图风格" data-zoom></div><div class="body"><span class="badge">GTA5</span><h3>深色街道</h3><p>深色地面与浅色路网，路线走高饱和色。</p></div></article>
+    <article class="card"><div class="shot"><img src="docs/assets/screens/round/map-neon.png" alt="赛博霓虹地图风格" data-zoom></div><div class="body"><span class="badge">赛博霓虹</span><h3>夜色霓虹</h3><p>高对比配色，夜间骑行更容易一眼认出路线。</p></div></article>
+    <article class="card"><div class="shot"><img src="docs/assets/screens/round/map-mono.png" alt="极简黑白地图风格" data-zoom></div><div class="body"><span class="badge">极简黑白</span><h3>只留路线</h3><p>去掉多余色彩，只靠明暗区分地形与路线。</p></div></article>
+    <article class="card"><div class="shot"><img src="docs/assets/screens/round/map-dragon.png" alt="龙珠雷达地图风格" data-zoom></div><div class="body"><span class="badge">龙珠雷达</span><h3>龙珠雷达</h3><p>绿色网格与龙珠元素，完全不依赖真实底图。</p></div></article>
+  </div>
+</section>
+
+<section class="section">
+  <span class="tag">Get started</span>
+  <h2>从源码到自己的设备</h2>
+  <div class="steps">
+    <div><b>01 / 构建 App</b><p>Windows 运行 scripts/build/build.ps1 或 build.bat，macOS 运行 scripts/build/build.sh，一键生成自己的包名与签名。</p></div>
+    <div><b>02 / 配置服务</b><p>自行配置地图与和风天气凭据，备份个人签名后再更新。</p></div>
+    <div><b>03 / 连接圆屏</b><p>为 1.75 英寸板构建并刷入固件，再与手机配合使用。</p></div>
+  </div>
+  <p><a href="README.md">查看完整打包、配置及固件说明 →</a></p>
+</section>
+
+<section class="section">
+  <h2>自愿打赏</h2>
+  <p>以下收款码属于<b>原作者阿鬼</b>，不是本项目维护者的收款码。如果认可原作者的工作，可通过支付宝或微信自愿打赏。打赏不影响免费使用，不提供额外功能，也不授予商业使用或转售许可。扫码前请核对收款人信息，金额自行决定。</p>
+  <img src="docs/assets/support/donate.png" alt="原作者的支付宝与微信收款码" style="width:100%;max-width:520px;border-radius:16px;display:block">
+</section>
+
+<footer>
+  <strong>禁止未经许可的商业使用与转售。</strong> 包括倒卖源码、固件、安装包，付费代刷及硬件捆绑销售。<a href="LICENSE.md">查看非商业使用条款</a>。<br>
+  天气与预警可能延迟，请查看官方发布。请停车后操作设备。项目展示不代表全场景兼容性或可靠性认证。<br>
+  <a href="docs/assets-sources.md">素材来源、隐私处理与生成方式</a> · 本页可随源码下载后离线打开；地图和天气服务仍需要网络。
+</footer>
+
+</main>
+
+<div id="lb"><img alt="放大预览"></div>
+<script>
+(function () {
+  var lb = document.getElementById('lb');
+  var big = lb.querySelector('img');
+  document.querySelectorAll('[data-zoom]').forEach(function (el) {
+    el.addEventListener('click', function () {
+      big.src = el.currentSrc || el.src;
+      lb.classList.add('on');
+    });
+  });
+  lb.addEventListener('click', function () { lb.classList.remove('on'); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') lb.classList.remove('on');
+  });
+})();
+</script>
+</body></html>
