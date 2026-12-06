@@ -4,7 +4,7 @@
 
 当前构建版本：
 
-- App：8.4.0
+- App：8.4.1
 - 固件：7.8.11（1.75）/ 7.8.11-185B（1.85B）。两块板共用 `firmware/common/` 的公共层，板级只保留差异
 - 板型：Waveshare ESP32-S3-Touch-AMOLED-1.75，466×466（CO5300 面板 / AXP2101 电源 / CST92xx 触摸）
 - 板型：Waveshare ESP32-S3-Touch-LCD-1.85B，圆形 360×360，逻辑画布仍为 466×466（ST77916 面板 / BQ27220 电量计 / CST816 触摸）
@@ -351,7 +351,7 @@ android/app/build/outputs/apk/release/app-release.apk
 
 ```sh
 cd /Users/northboat/Workspace/MotoNav
-cp android/app/build/outputs/apk/release/app-release.apk release/motonav-8.4.0-android.apk
+cp android/app/build/outputs/apk/release/app-release.apk release/motonav-8.4.1-android.apk
 ```
 
 ## 7. 安装和使用
@@ -363,7 +363,7 @@ cp android/app/build/outputs/apk/release/app-release.apk release/motonav-8.4.0-a
 ```sh
 ADB=/Users/northboat/Library/Android/sdk/platform-tools/adb
 "$ADB" devices -l
-"$ADB" install -r /Users/northboat/Workspace/MotoNav/release/motonav-8.4.0-android.apk
+"$ADB" install -r /Users/northboat/Workspace/MotoNav/release/motonav-8.4.1-android.apk
 "$ADB" shell monkey -p com.motonav.u070faff9f9ff402ca96482fdcfb548da \
   -c android.intent.category.LAUNCHER 1
 ```
@@ -439,7 +439,7 @@ COMP="$PKG/com.example.motonav.AmapNotifyListener"
 
 | 文件 | 说明 |
 | --- | --- |
-| `motonav-8.4.0-android.apk` | 已签名的个人版 Android APK |
+| `motonav-8.4.1-android.apk` | 已签名的个人版 Android APK |
 | `motonav-7.8.11-esp32s3-175-full.bin` | 1.75 寸 ESP32-S3 固件完整镜像，烧录到 `0x0` |
 | `motonav-7.8.11-185b-esp32s3-full.bin` | 1.85B 圆形屏固件完整镜像（按面板批次分 `panel0` / `panel1` / `panel2`），烧录到 `0x0` |
 | `factory-esp32s3-32mb-2026-12-03.bin` | 本机 ESP32-S3 出厂系统完整备份，32MB |
