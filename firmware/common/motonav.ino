@@ -9417,9 +9417,193 @@ void setup() {
   Serial.println(String("MotoNav ready, firmware ") + FW_VERSION);
 }
 
+// ================= 调试：截图存档 =================
+// 串口发 "snap" 把当前帧写进 ffat 数据分区（0x610000 起，裸数据，不建文件系统），
+// 每帧占一个 438272 字节（4KB 对齐）的槽位，槽内前 434312 字节有效；
+// 收集完用 esptool read_flash 0x610000 <n*438272> 一次读回，本地脚本拆成 PNG。
+// USB CDC 传 434KB 会中途卡死，所以走 flash。
+//
+// 默认关闭：正常编译和发布完全不受影响，不需要改这里。
+// 抓展示截图时用 -DDBG_SNAP=1 编译即可（scripts/shots.py --flash 已封装好）。
+#ifndef DBG_SNAP
+#define DBG_SNAP 0
+#endif
+
+#if DBG_SNAP
+#include <esp_partition.h>
+
+static String dbgCmd;
+static const esp_partition_t *snapPart = nullptr;
+static int snapN = 0;
+
+static bool snapEnsure() {
+  if (snapPart) return true;
+  snapPart = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_FAT, nullptr);
+  if (snapPart)
+    Serial.printf("\nsnap part 0x%lx size 0x%lx frame %u\n",
+                  (unsigned long)snapPart->address, (unsigned long)snapPart->size,
+                  (unsigned)((uint32_t)LCD_WIDTH * LCD_HEIGHT * 2));
+  return snapPart != nullptr;
+}
+
+// 每帧占一个 4KB 对齐的槽位：分区擦除要求 offset/length 都是扇区整数倍
+static uint32_t snapSlot() {
+  return (((uint32_t)LCD_WIDTH * LCD_HEIGHT * 2) + 4095u) & ~4095u;
+}
+
+static void snapSave() {
+  if (!snapEnsure()) return;
+  const uint32_t bytes = (uint32_t)LCD_WIDTH * LCD_HEIGHT * 2;
+  const uint32_t slot = snapSlot();
+  uint32_t off = (uint32_t)snapN * slot;
+  if (off + slot > snapPart->size) { snapN = 0; off = 0; }
+  esp_err_t e = esp_partition_erase_range(snapPart, off, slot);
+  if (e != ESP_OK) { Serial.printf("\nsnap erase err %d\n", (int)e); return; }
+  if (fbBuf[1]) flushWait();
+  static uint8_t buf[4096];                      // 内部 RAM 中转，避免直接从 PSRAM 写 flash
+  const uint8_t *p = (const uint8_t *)shownFrame();
+  for (uint32_t s = 0; s < bytes; s += sizeof(buf)) {
+    uint32_t n = bytes - s;
+    if (n > sizeof(buf)) n = sizeof(buf);
+    memcpy(buf, p + s, n);
+    e = esp_partition_write(snapPart, off + s, buf, n);
+    if (e != ESP_OK) { Serial.printf("\nsnap write err %d at %lu\n", (int)e, (unsigned long)s); return; }
+  }
+  Serial.printf("\nsnap ok idx=%d\n", snapN);
+  snapN++;
+}
+
+// ---- 调试注入：切页 / 子屏 / 演示数据 / 文字位图 ----
+// 只用于抓展示素材，截图完成后把 DBG_SNAP 改回 0 一起消失。
+static int dbgImgSlot = -1, dbgImgNeed = 0, dbgImgGot = 0;
+static unsigned long dbgImgAt = 0;
+
+static void dbgRepaint() {
+  if (page == 1) { wxDirty = true; return; }
+  if (page == 2) { musicDirty = true; return; }
+  if (page == 0 && homeSub == 1) { drawClockFace(); needFlush = true; return; }
+  if (inNav) { navDirty = true; return; }
+  drawWaiting(bleConnected && bleAuthed ? WAIT_READY : WAIT_NOLINK);
+}
+
+static void dbgShowPage(int p) {
+  if (p < 0 || p > 2) return;
+  if (sliding) dragAbort();
+  fxOn = false; callOn = false; pairOn = false;
+  page = p; pageAt = millis();
+  if (!sliding) dbgRepaint();
+}
+
+static void dbgShowSub(int s) {
+  homeSub = s ? 1 : 0;
+  homeSubTarget = -1;
+  if (page != 0) { page = 0; pageAt = millis(); }
+  if (!sliding) dbgRepaint();
+}
+
+static void dbgShowWx(int d) {
+  if (d < 0 || d > 2) return;
+  wxDetail = d;
+  if (page != 1) { page = 1; pageAt = millis(); }
+  wxDirty = true;
+}
+
+static void dbgLink(bool on) {
+  bleConnected = on; bleAuthed = on; shownConn = on;
+  if (!on) resetNavState();
+  if (!sliding) dbgRepaint();
+  Serial.printf("\nlink %d\n", on ? 1 : 0);
+}
+
+// 头部："img <slot> <w> <h> <len>"，随后紧跟 len 字节 4 位灰度原始数据（每字节两个像素）
+static void dbgImgHeader(const String &cmd) {
+  int slot = -1, w = 0, h = 0, len = 0;
+  if (sscanf(cmd.c_str(), "img %d %d %d %d", &slot, &w, &h, &len) != 4) { Serial.println("\nimg bad"); return; }
+  const int total = ((w + 1) / 2) * h;
+  if (slot < 0 || slot >= IMG_SLOTS || w <= 0 || h <= 0 || total > IMG_MAX || len != total || !imgs[slot].recv) {
+    Serial.printf("\nimg bad slot=%d w=%d h=%d len=%d\n", slot, w, h, len);
+    return;
+  }
+  imgs[slot].recvW = w; imgs[slot].recvH = h;
+  dbgImgSlot = slot; dbgImgNeed = total; dbgImgGot = 0; dbgImgAt = millis();
+  Serial.printf("\nimg hdr slot=%d need=%d\n", slot, total);   // 主机看到这句才开始发数据
+}
+
+static void dbgImgPump() {
+  if (dbgImgNeed <= 0) return;
+  // 阻塞式连续读：CDC 接收缓冲只有几百字节，分帧读会丢字节
+  unsigned long t0 = millis();
+  while (dbgImgGot < dbgImgNeed && millis() - t0 < 4000) {
+    if (Serial.available()) imgs[dbgImgSlot].recv[dbgImgGot++] = (uint8_t)Serial.read();
+    else delay(1);
+  }
+  if (dbgImgGot >= dbgImgNeed) {
+    TextImg &im = imgs[dbgImgSlot];
+    uint8_t *t = im.show; im.show = im.recv; im.recv = t;
+    im.showW = im.recvW; im.showH = im.recvH; im.recvId = -1;
+    navDirty = true;
+    if (dbgImgSlot == 3 || dbgImgSlot == 4) wxDirty = true;
+    if (dbgImgSlot == 5 || dbgImgSlot == 6) musicDirty = true;
+    Serial.printf("\nimg ok slot=%d %dx%d\n", dbgImgSlot, im.showW, im.showH);
+    dbgImgNeed = 0; dbgImgSlot = -1;
+  } else if (millis() - dbgImgAt > 5000) {
+    Serial.printf("\nimg timeout %d/%d\n", dbgImgGot, dbgImgNeed);
+    dbgImgNeed = 0; dbgImgSlot = -1;
+  }
+}
+
+static void dbgExec(String cmd) {
+  if (cmd == "snap") { snapSave(); return; }
+  if (cmd == "snapreset") { snapN = 0; snapEnsure(); Serial.printf("\nsnap reset\n"); return; }
+  if (cmd == "snapinfo") {
+    Serial.printf("\nsnapinfo n=%d addr=0x%lx bytes=%u slot=%u max=%u\n", snapN,
+                  (unsigned long)(snapEnsure() ? snapPart->address : 0),
+                  (unsigned)((uint32_t)LCD_WIDTH * LCD_HEIGHT * 2),
+                  (unsigned)snapSlot(),
+                  (unsigned)(snapPart ? snapPart->size / snapSlot() : 0));
+    return;
+  }
+  if (cmd.startsWith("page ")) { dbgShowPage(cmd.substring(5).toInt()); return; }
+  if (cmd.startsWith("sub ")) { dbgShowSub(cmd.substring(4).toInt()); return; }
+  if (cmd.startsWith("wx ")) { dbgShowWx(cmd.substring(3).toInt()); return; }
+  if (cmd.startsWith("link ")) { dbgLink(cmd.substring(5).toInt() != 0); return; }
+  if (cmd.startsWith("img ")) { dbgImgHeader(cmd); return; }
+  if (cmd.startsWith("text ")) { handleText(cmd.substring(5)); return; }
+  if (cmd.startsWith("cruise ")) { cruiseOn = cmd.substring(7).toInt() != 0; inNav = true; dbgShowPage(0); return; }
+  if (cmd == "nav") { inNav = true; cruiseOn = false; dbgShowPage(0); return; }
+  if (cmd == "wait") { inNav = false; cruiseOn = false; homeSub = 0; dbgShowPage(0); return; }
+  if (cmd == "state") {                                   // 真机联调：确认是否已进入带地图的导航
+    Serial.printf("\nstate ble=%d auth=%d inNav=%d page=%d sub=%d cruise=%d theme=%d night=%d "
+                  "mapOn=%d mapValid=%d rasterValid=%d posAt=%lu posFrame=%d\n",
+                  (int)bleConnected, (int)bleAuthed, (int)inNav, page, homeSub, (int)cruiseOn,
+                  themeIdx, (int)nightOn, (int)mapOn, (int)mapValid, (int)rasterValid,
+                  (unsigned long)posAt, posFrame);
+    return;
+  }
+  Serial.printf("\n? %s\n", cmd.c_str());
+}
+
+static void serialDebugTick() {
+  if (dbgImgNeed > 0) { dbgImgPump(); return; }   // 正在收文字位图：先把数据收完再解析命令
+  while (Serial.available()) {
+    char c = (char)Serial.read();
+    if (c == '\r' || c == '\n') {
+      dbgCmd.trim();
+      if (dbgCmd.length()) dbgExec(dbgCmd);
+      dbgCmd = "";
+    } else if (dbgCmd.length() < 400) {
+      dbgCmd += c;
+    }
+  }
+}
+#endif
+
 void loop() {
   static bool bootOK = false;
   if (!bootOK) { bootOK = true; allocFailReset(); }    // 能跑到这里说明关键缓冲都分配成功了
+#if DBG_SNAP
+  serialDebugTick();
+#endif
   if (advRestartPending) { advRestartPending = false; BLEDevice::startAdvertising(); }
   if (restartPending) { restartPending = false; saveAndRestart(restartKey.c_str(), restartVal, restartIsBool); }
   saveRotIfDue();                                      // v6.4
