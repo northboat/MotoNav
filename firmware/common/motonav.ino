@@ -1809,26 +1809,30 @@ void drawGlyphRot(float cx, float cy, float w, float h, float ang, char ch) {
   const uint8_t *g = DIGIT_5x7[ch - '0'];
   float rad = ang * PI / 180.0f, ca = cosf(rad), sa = sinf(rad);
   float hw = w * 0.5f, hh = h * 0.5f;
-  float ex = fabsf(ca) * hw + fabsf(sa) * hh, ey = fabsf(sa) * hw + fabsf(ca) * hh;
-  int x0 = max(0, (int)floorf(cx - ex)), x1 = min(LCD_WIDTH - 1, (int)ceilf(cx + ex));
-  int y0 = max(0, (int)floorf(cy - ey)), y1 = min(LCD_HEIGHT - 1, (int)ceilf(cy + ey));
-  for (int y = y0; y <= y1; y++) {
-    for (int x = x0; x <= x1; x++) {
-      int hit = 0;
-      for (int j = 0; j < 3; j++)
-        for (int i = 0; i < 3; i++) {
-          float px = x + (i + 0.5f) / 3.0f - cx, py = y + (j + 0.5f) / 3.0f - cy;
-          float lx = px * ca + py * sa, ly = -px * sa + py * ca;    // 反旋转回字面坐标
-          if (lx <= -hw || lx >= hw || ly <= -hh || ly >= hh) continue;
-          int col = (int)((lx + hw) * 5.0f / w), row = (int)((ly + hh) * 7.0f / h);
-          if (col > 4) col = 4;
-          if (row > 6) row = 6;
-          if ((g[col] >> row) & 1) hit++;
+  // 逐点阵单元正向填充：字模只有 5x7 格，斜放时逐像素反采样会漏掉整条格，
+  // 字会碎成断点；按格顺时针旋转后填实，笔画才连续。
+  const float cw = w / 5.0f, chh = h / 7.0f;
+  for (int row = 0; row < 7; row++) {
+    for (int col = 0; col < 5; col++) {
+      if (!((g[col] >> row) & 1)) continue;
+      float lx0 = -hw + col * cw, lx1 = lx0 + cw;
+      float ly0 = -hh + row * chh, ly1 = ly0 + chh;
+      float minx = 1e9f, maxx = -1e9f, miny = 1e9f, maxy = -1e9f;
+      for (int c = 0; c < 4; c++) {
+        float lx = (c & 1) ? lx1 : lx0, ly = (c & 2) ? ly1 : ly0;
+        float sx = cx + lx * ca - ly * sa, sy = cy + lx * sa + ly * ca;
+        minx = fminf(minx, sx); maxx = fmaxf(maxx, sx);
+        miny = fminf(miny, sy); maxy = fmaxf(maxy, sy);
+      }
+      int x0 = max(0, (int)floorf(minx)), x1 = min(LCD_WIDTH - 1, (int)ceilf(maxx));
+      int y0 = max(0, (int)floorf(miny)), y1 = min(LCD_HEIGHT - 1, (int)ceilf(maxy));
+      for (int y = y0; y <= y1; y++)
+        for (int x = x0; x <= x1; x++) {
+          float px = x + 0.5f - cx, py = y + 0.5f - cy;
+          float lx = px * ca + py * sa, ly = -px * sa + py * ca;
+          if (lx < lx0 || lx >= lx1 || ly < ly0 || ly >= ly1) continue;
+          fb[y * LCD_WIDTH + x] = C_WHITE;
         }
-      if (!hit) continue;
-      int t = hit * 255 / 9;
-      uint16_t &dp = fb[y * LCD_WIDTH + x];
-      dp = (t >= 255) ? C_WHITE : blend565(dp, C_WHITE, t);
     }
   }
 }
@@ -1836,7 +1840,7 @@ void drawGlyphRot(float cx, float cy, float w, float h, float ang, char ch) {
 // 全屏表盘时钟（导航页上下滑循环翻页）：仿机械表的极简样式
 // 外圈细刻度 + 整点刻度（12/2/4/6/8/10 数字，其余圆角长条）+ 细长指针，上方数字时间，下方星期和日期
 #define CLK_NUM_R 186                     // 数字刻度中心半径，和长条 168~204 的中段对齐
-#define CLK_GLYPH_W 15                    // 单个数字的字面宽（窄高，仿参考图的细长字形）
+#define CLK_GLYPH_W 17                    // 单个数字的字面宽（窄高，仿参考图的细长字形）
 #define CLK_GLYPH_H 44                    // 字面高
 
 // 表盘整帧缓存：上下滑进表盘时直接 memcpy，省掉一次全屏重画，起手才不顿
@@ -1869,29 +1873,35 @@ void drawClockFace() {
     for (float r = 212; r <= 220; r += 1.5f)
       aaDisc(cx + cosf(a) * r, cy + sinf(a) * r, 0.9f, 0x6B4D);
   }
-  // 整点：12/2/4/6/8/10 用数字当刻度，1/3/5/7/9/11 用圆角长条（照着参考图的样子）
-  // 数字按径向摆放：10/12/2 字脚朝圆心，4/6/8 字头朝圆心
-  static const char *const HOUR_NUM[6] = {"12", "2", "4", "6", "8", "10"};
-  for (int i = 0; i < 12; i++) {
-    float adeg = i * 30 - 90;
-    float a = adeg * PI / 180.0f;
-    if (i % 2 == 0) {
-      int idx = i / 2;                                 // 0=12, 1=2, 2=4, 3=6, 4=8, 5=10
-      bool headIn = (idx == 2 || idx == 3 || idx == 4);
-      float ang = headIn ? adeg - 90.0f : adeg + 90.0f;
-      const char *s = HOUR_NUM[idx];
-      int n = strlen(s);
-      float gx = cx + cosf(a) * CLK_NUM_R, gy = cy + sinf(a) * CLK_NUM_R;
-      float rr = ang * PI / 180.0f;                    // 字面右方向
-      for (int k = 0; k < n; k++) {
-        float off = (k - (n - 1) * 0.5f) * (CLK_GLYPH_W + 3);
-        drawGlyphRot(gx + cosf(rr) * off, gy + sinf(rr) * off, CLK_GLYPH_W, CLK_GLYPH_H, ang, s[k]);
-      }
-      continue;
-    }
+  // 整点：1/3/5/7/9/11 用圆角长条，12/2/4/6/8/10 用数字当刻度。
+  // 长条先画、数字最后画：数字是直接写帧缓冲的硬边，压在最上层才不会被后画的
+  // 指针 / 抗锯齿边缘啃出缺口（之前数字先画，斜放的那几个会碎成断点）。
+  for (int i = 1; i < 12; i += 2) {
+    float a = (i * 30 - 90) * PI / 180.0f;
     for (float r = 168; r <= 204; r += 1.0f)
       aaDisc(cx + cosf(a) * r, cy + sinf(a) * r, 4.5f, C_WHITE);
   }
+  printCentered(clockText(), CX, 126, 3, C_WHITE);       // 和下方日期的字号一致
+  if (clockWday >= 0 && clockDay > 0)
+    printCentered(String(CLK_WDAY[clockWday]) + " " + String(clockDay), CX, 300, 3, C_GREY);
+  // 数字刻度按径向摆放：10/12/2 字脚朝圆心，4/6/8 字头朝圆心
+  static const char *const HOUR_NUM[6] = {"12", "2", "4", "6", "8", "10"};
+  for (int i = 0; i < 12; i += 2) {
+    float adeg = i * 30 - 90;
+    float a = adeg * PI / 180.0f;
+    int idx = i / 2;                                   // 0=12, 1=2, 2=4, 3=6, 4=8, 5=10
+    bool headIn = (idx == 2 || idx == 3 || idx == 4);
+    float ang = headIn ? adeg - 90.0f : adeg + 90.0f;
+    const char *s = HOUR_NUM[idx];
+    int n = strlen(s);
+    float gx = cx + cosf(a) * CLK_NUM_R, gy = cy + sinf(a) * CLK_NUM_R;
+    float rr = ang * PI / 180.0f;                      // 字面右方向
+    for (int k = 0; k < n; k++) {
+      float off = (k - (n - 1) * 0.5f) * (CLK_GLYPH_W + 3);
+      drawGlyphRot(gx + cosf(rr) * off, gy + sinf(rr) * off, CLK_GLYPH_W, CLK_GLYPH_H, ang, s[k]);
+    }
+  }
+  // 指针画在最上层：和数字时钟、星期日期或刻度重叠时由指针覆盖，不能被文字切开
   int t = clockTotalSec();
   if (t >= 0) {
     int hh = (t / 3600) % 24, mm = (t / 60) % 60;
@@ -1909,9 +1919,6 @@ void drawClockFace() {
     aaDisc(cx, cy, 6.5f, C_WHITE);
     aaDisc(cx, cy, 3.5f, C_BLACK);
   }
-  printCentered(clockText(), CX, 126, 3, C_WHITE);       // 和下方日期的字号一致
-  if (clockWday >= 0 && clockDay > 0)
-    printCentered(String(CLK_WDAY[clockWday]) + " " + String(clockDay), CX, 300, 3, C_GREY);
   cacheClockFrame();                                   // 顺手存一份整帧给滑动用
   needFlush = true;
 }
