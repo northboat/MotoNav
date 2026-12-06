@@ -452,8 +452,7 @@ object BleLink {
         MusicBridge.refresh(true)
         BootBrand.sync()
         MapFeeder.onLinkReady()            // v2.0 地图块和路线重发
-        clockMin = -1                      // v7.9 重连后强制对一次时（圆屏可能重启过）
-        syncClock()
+        syncClock()                        // v7.9 圆屏可能重启过，连上就对一次时
     }
 
     private fun maxWrite(): Int = minOf(mtu - 3, MAX_WRITE)
@@ -468,18 +467,16 @@ object BleLink {
         }
     }
 
-    // v7.9 圆屏没有 RTC 电池，开机不知道时间。只在连上时把手机时间发一次（配对验证通过后重发状态时也会再对一次），
-    // 圆屏收到 "#T,HHMM" 后靠自己的 millis 走，不再周期性对时：误差由它自己累积。
+    // v7.9 圆屏没有 RTC 电池，开机不知道时间。连上时（以及配对验证通过后重发状态）把手机时间发一次，
+    // 精确到秒："#T,HHMMSS"。之后圆屏靠自己的 millis 走，不再周期性对时。
     // 用 sendEvent 而不是 send：时间不该被当成“重连要补发的状态”。
-    private var clockMin = -1
-
     private fun syncClock() {
         if (!ready) return
         val c = java.util.Calendar.getInstance()
-        val m = c.get(java.util.Calendar.HOUR_OF_DAY) * 60 + c.get(java.util.Calendar.MINUTE)
-        if (m == clockMin) return
-        clockMin = m
-        sendEvent("#T,%02d%02d".format(m / 60, m % 60))
+        sendEvent("#T,%02d%02d%02d".format(
+            c.get(java.util.Calendar.HOUR_OF_DAY),
+            c.get(java.util.Calendar.MINUTE),
+            c.get(java.util.Calendar.SECOND)))
     }
 
     // ================= 发送 =================
