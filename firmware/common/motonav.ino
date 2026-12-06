@@ -2505,8 +2505,10 @@ bool drawWeatherExtra() {
 }
 
 void drawWeather() {
-  if (wxHave && drawWeatherExtra()) return;
+  // 三个子页都必须关掉首页动画：子页 1/2 由 drawWeatherExtra() 直接返回，
+  // 之前把 onWaitScreen=false 放在它后面，滑到首页再弹回时猫猫会被画进天气帧
   onWaitScreen = false;
+  if (wxHave && drawWeatherExtra()) return;
   frameIsMap = false;
   gfx->fillScreen(C_BLACK);
   if (!wxHave) {
@@ -2943,6 +2945,7 @@ void slideCancel() {
   if (wxSlideTarget >= 0) {                        // 天气子视图没滑够：弹回当前子视图
     wxSlideTarget = -1;
     wxDirty = true;
+    onWaitScreen = false;
     needFlush = false;
     return;
   }
@@ -2950,7 +2953,10 @@ void slideCancel() {
   if (page == 2) musicDirty = true;
   else if (page == 1) wxDirty = false;
   else if (inNav) navDirty = true;
-  else if (homeSub == 0) { onWaitScreen = true; catForce = true; }   // 弹回表盘页时别把首页动画放出来
+  else if (homeSub == 0) { onWaitScreen = true; catForce = true; }   // 弹回首页子页 0 才恢复动画
+  // 弹回天气/音乐页时强制关首页动画：滑向首页那半程里 drawWaiting 会把它打开，
+  // 而天气子页 1/2 的 drawWeatherExtra 提前返回，不会自己清掉
+  if (page == 1 || page == 2) onWaitScreen = false;
   needFlush = true;
 }
 
