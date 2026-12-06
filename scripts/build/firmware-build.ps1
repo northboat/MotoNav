@@ -4,7 +4,7 @@ param([ValidateSet('175','185b')][string]$Board='175',
       [ValidateRange(1,32)][int]$Jobs=4)
 $ErrorActionPreference='Stop'
 if($Board -eq '175' -and $PanelVariant -ne 0){throw '1.75 has only panel 0.'}
-$taskRoot=$PSScriptRoot
+$taskRoot=Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'firmware'
 $taskBuild=Join-Path $taskRoot ".build/$Board"
 $taskSketch=Join-Path $taskBuild "moto-$Board"
 $taskOutput=Join-Path $taskBuild 'output'

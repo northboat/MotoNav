@@ -1,7 +1,7 @@
 param([string]$JavaPath='', [string]$SdkPath='', [string]$GradlePath='', [switch]$Offline)
 $ErrorActionPreference='Stop'
 [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
-$root=$PSScriptRoot
+$root=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $project=Join-Path $root 'android'
 $tools=Join-Path $root '.tools'
 New-Item -ItemType Directory -Force $tools | Out-Null
