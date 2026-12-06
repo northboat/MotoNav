@@ -111,6 +111,8 @@ firmware/boards/moto-175 是 1.75 英寸板型的工程；firmware/third_party �
 
 macOS 上从环境搭建到 APK/固件构建、原厂固件备份、烧录、配对使用和 Release 资产整理的完整流程见 [构建、安装与发布文档](docs/build-and-release.md)。
 
+接手开发（代码改在哪、怎么编、怎么烧、怎么覆盖安装 APK、已知的坑）见 [开发上手文档](docs/development.md)。
+
 ## 检查与验证范围
 
 android/tests/run-tests.ps1 可运行巡航计时、地图风格与区县格式检查。天气解析测试见 android/tests/QWeatherClientTest.java，需要完成 App 编译、Kotlin 运行库及 org.json 测试运行库。
