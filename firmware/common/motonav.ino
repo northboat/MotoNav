@@ -9,7 +9,7 @@
 //   C                     清屏回到待机
 //   P                     心跳
 //   #v,42                 车速 km/h（v7.9 起不再显示数字，只在超速时把时间变红）
-//   #T,1234               v7.9 对时：12:34。手机只在蓝牙连上时发一次，之后靠 millis 自己走
+//   #T,123456             v7.9 对时：12:34:56（旧版 App 发 HHMM 也认）。手机连上时发一次，之后靠 millis 自己走
 //   #k,60,300 / #k        前方测速：限速,距离(米)；只有 #k 表示没有测速
 //   #j,0033F0             车道：每条车道两个十六进制字符（背景方向码、推荐方向码，F=不推荐）；只有 #j 表示隐藏
 //   #b,200                屏幕亮度 0~255
@@ -118,14 +118,19 @@ bool fastFlushOn = true;          // v2.6 快速刷屏
 #define RING_R 222
 
 // ===== 时间（v7.9）=====
-// 板子没有 RTC 电池，开机不知道时间：手机发 "#T,HHMM" 对一次时，之后靠 millis 自己走。
-int clockBaseMin = -1;              // 对时那一刻是当天第几分钟；-1 = 还没对过时
+// 板子没有 RTC 电池，开机不知道时间：手机发 "#T,HHMMSS" 对一次时，之后靠 millis 自己走。
+// 对时精确到秒：只对到分钟的话，最坏情况一开机就差 59 秒，之后再靠晶振漂。
+int clockBaseSec = -1;              // 对时那一刻是当天第几秒；-1 = 还没对过时
 unsigned long clockSyncAt = 0;
 int clockH = -1, clockM = 0;        // 当前显示的小时/分钟（-1 = 未知）
 
+int clockTotalSec() {
+  if (clockBaseSec < 0) return -1;
+  return clockBaseSec + (int)((millis() - clockSyncAt) / 1000UL);
+}
 int clockTotalMin() {
-  if (clockBaseMin < 0) return -1;
-  return clockBaseMin + (int)((millis() - clockSyncAt) / 60000UL);
+  int s = clockTotalSec();
+  return s < 0 ? -1 : s / 60;
 }
 String clockText() {
   int t = clockTotalMin();
@@ -1728,6 +1733,10 @@ void animateCat() {
 int page = 0;                               // 0 = 导航 / 首页，1 = 天气，2 = 音乐
 unsigned long pageAt = 0;
 
+// 导航页的第二个子页：全屏表盘时钟。上滑进、下滑回，跟天气页同一套跟手流程
+bool homeClockOn = false;
+int homeSubTarget = -1;                     // 0 = 目标是导航页，1 = 目标是时钟页；-1 = 没有正在滑的子页
+
 // 三个页面各有一个重画标志，散在各处容易漏；统一从这里请求当前页重画。
 // 返回 true 表示命中了某个页面（首页空屏时由调用方决定画什么）。
 bool markPageDirty() {
@@ -1761,6 +1770,44 @@ void drawHomeClock() {
   printCentered(clockText(), CX, HOME_CLOCK_Y, HOME_CLOCK_SZ, C_WHITE);
 }
 
+// 全屏表盘时钟（导航页上滑）：一圈刻度 + 时分秒三针，数字时间用小字放在表盘下方
+void drawClockFace() {
+  onWaitScreen = false;
+  frameIsMap = false;
+  gfx->fillScreen(C_BLACK);
+  const float cx = CX, cy = CX, R = 200;
+  // 刻度：60 格，整点那 12 格更长更粗
+  for (int i = 0; i < 60; i++) {
+    bool major = (i % 5) == 0;
+    float a = (i * 6 - 90) * PI / 180.0f;
+    float r0 = R - (major ? 26 : 16), r1 = R - 6;
+    float w = major ? 4.0f : 1.6f;
+    for (float r = r0; r <= r1; r += 1.0f)
+      aaDisc(cx + cosf(a) * r, cy + sinf(a) * r, w, major ? C_WHITE : C_GREY);
+  }
+  int t = clockTotalSec();
+  if (t >= 0) {
+    int hh = (t / 3600) % 24, mm = (t / 60) % 60, ss = t % 60;
+    // 从 12 点顺时针 deg 度、长 len、粗 w 的一根针（用抗锯齿圆点串起来）
+    auto stick = [&](float deg, float len, float w, uint16_t c) {
+      float a = (deg - 90) * PI / 180.0f;
+      int steps = (int)(len / max(1.0f, w * 0.4f));
+      for (int k = 0; k <= steps; k++) {
+        float d = len * k / steps;
+        aaDisc(cx + cosf(a) * d, cy + sinf(a) * d, w * 0.5f, c);
+      }
+    };
+    stick((hh % 12) * 30 + mm * 0.5f, 96, 10, C_WHITE);        // 时针
+    stick(mm * 6 + ss * 0.1f, 140, 7, C_WHITE);                // 分针
+    stick(ss * 6, 160, 3, C_RED);                              // 秒针
+    aaDisc(cx, cy, 9, C_WHITE);
+    aaDisc(cx, cy, 4, C_BLACK);
+  }
+  printCentered(clockText(), CX, CX + 58, 4, C_GREY);
+  drawPageDots();
+  needFlush = true;
+}
+
 // 每分钟推进一次；只在跨分钟时重画，不额外占帧
 void clockTick() {
   int t = clockTotalMin();
@@ -1778,6 +1825,7 @@ void drawWaiting(int st) {
   if (sliding) return;                                                 // v5.5 正在滑动：滑完再画
   if (page == 2) { onWaitScreen = false; musicDirty = true; return; }
   if (page == 1) { onWaitScreen = false; wxDirty = true; return; }   // v5.3 正在看天气：先不画首页，滑回来时再画
+  if (page == 0 && homeClockOn) { onWaitScreen = false; return; }    // 表盘页：别用首页状态覆盖它
   gfx->fillScreen(C_BLACK);
   onWaitScreen = true; waitSt = st;          // v3.6 首页猫猫 → v4.6 像素骑手
   riderPrevF = -1; riderPrevZ = -2;
@@ -1801,6 +1849,7 @@ void drawWaiting(int st) {
 
 // 覆盖层（来电 / 配对 / 到达特效）结束后回到原来的画面
 void restorePage() {
+  if (page == 0 && homeClockOn) { drawClockFace(); return; }   // 表盘页：回来还是表盘
   if (!markPageDirty()) drawWaiting(bleConnected && bleAuthed ? WAIT_READY : WAIT_NOLINK);
 }
 
@@ -2491,6 +2540,7 @@ void renderPage(int p) {
   page = p; sliding = false;
   if (p == 2) drawMusic();
   else if (p == 1) drawWeather();
+  else if (p == 0 && homeClockOn) drawClockFace();
   else if (inNav) drawNavFrame();
   else drawWaiting(bleConnected ? WAIT_READY : WAIT_NOLINK);
   page = keep; sliding = ks;
@@ -2558,6 +2608,29 @@ bool wxSlidePrepare(int step) {
   memcpy(slideNew, gfx->getFramebuffer(), BYTES);
   wxDetail = keep;                                   // 松手确认后才真正切换
   wxSlideTarget = next;
+  sliding = true;
+  needFlush = false; frameIsMap = false;
+  return true;
+}
+
+// 导航页上下滑：目标（时钟页 / 导航页）先画进 slideNew，流程和天气页子屏一样
+bool homeSlidePrepare(int step) {
+  if (step > 0 && homeClockOn) return false;         // 已经在时钟页，再上滑没东西
+  if (step < 0 && !homeClockOn) return false;        // 已经在导航页，再下滑没东西
+  const size_t BYTES = (size_t)LCD_WIDTH * LCD_HEIGHT * 2;
+  if (!slideBuffers()) return false;
+  ensureChordHalf();
+  if (fbBuf[1]) flushWait();
+  memcpy(slideOld, shownFrame(), BYTES);
+  eraseDotsIn(slideOld, false);
+  bool keep = homeClockOn;
+  homeClockOn = step > 0;
+  dotsOff = true;
+  renderPage(0);
+  dotsOff = false;
+  memcpy(slideNew, gfx->getFramebuffer(), BYTES);
+  homeClockOn = keep;                                // 松手确认后才真正切换
+  homeSubTarget = step > 0 ? 1 : 0;
   sliding = true;
   needFlush = false; frameIsMap = false;
   return true;
@@ -2655,6 +2728,15 @@ void slideCommit() {
     wxDirty = false;                               // 目标帧已经在缓冲里了
     return;
   }
+  if (homeSubTarget >= 0) {                        // 导航页上下滑：在表盘和导航之间落定
+    homeClockOn = homeSubTarget == 1;
+    homeSubTarget = -1;
+    pageAt = millis();
+    memcpy(gfx->getFramebuffer(), slideNew, BYTES);
+    drawPageDots();
+    needFlush = true; frameIsMap = false;
+    return;
+  }
   page = dragTarget;
   pageAt = millis();
   memcpy(gfx->getFramebuffer(), slideNew, BYTES);
@@ -2676,6 +2758,7 @@ void slideCommit() {
 // 没换成：回到原页面
 void slideCancel() {
   sliding = false; dragging = false;
+  homeSubTarget = -1;                              // 导航页子页没滑够：homeClockOn 本来就没改
   if (wxSlideTarget >= 0) {                        // 天气子视图没滑够：弹回当前子视图
     wxSlideTarget = -1;
     wxDirty = true;
@@ -2733,13 +2816,20 @@ void dragMove(int dx, int dy, unsigned long now) {
   if (!dragging) {
     int threshold = page == 2 ? 36 : DRAG_START;
     if (abs(dx) < threshold && abs(dy) < threshold) return;
-    // 天气页上下滑是第二屏：横向要明显占优（1.25 倍）才算左右换页，
+    // 有上下子页的页面（天气 3 屏、导航页的表盘）：横向要明显占优（1.25 倍）才算左右换页，
     // 否则斜着往上滑会被判成换页，手感就是“滑不动”。
     bool wxPage = (page == 1 && wxHave && wxExtra);
-    dragHoriz = wxPage ? (abs(dx) * 4 > abs(dy) * 5) : (abs(dx) >= abs(dy));
+    bool hmPage = (page == 0 && !callOn && !pairOn && !fxOn && !touchEat);
+    dragHoriz = (wxPage || hmPage) ? (abs(dx) * 4 > abs(dy) * 5) : (abs(dx) >= abs(dy));
     if (!dragHoriz) {
-      if (!wxPage) return;                         // 其余页面没有上下滑
       dragSign = dy > 0 ? 1 : -1;
+      if (hmPage) {                                // 上滑进表盘，下滑回导航
+        if (!homeSlidePrepare(dragSign < 0 ? 1 : -1)) return;
+        dragging = true;
+        dragP = 0; dragV = 0; dragT = now;
+        return;
+      }
+      if (!wxPage) return;                         // 其余页面没有上下滑
       int step = dragSign < 0 ? 1 : -1;            // 上滑 = 下一屏，下滑 = 上一屏
       if (!wxSlidePrepare(step)) return;
       dragging = true;
@@ -8720,11 +8810,18 @@ void handleText(const String &m) {
   if (m == "C") { stopArriveFx(); progReset(); resetNavState(); drawWaiting(WAIT_READY); return; }
 
   if (m.startsWith("#v,")) { speedKmh = m.substring(3).toInt(); navDirty = true; return; }
-  if (m.startsWith("#T,")) {                            // v7.9 对时：HHMM，之后靠 millis 自己走
-    int v = m.substring(3).toInt();
-    int h = v / 100, mi = v % 100;
-    if (h >= 0 && h < 24 && mi >= 0 && mi < 60) {
-      clockBaseMin = h * 60 + mi;
+  if (m.startsWith("#T,")) {                            // v7.9 对时：HHMMSS（旧版 App 发 HHMM），之后靠 millis 自己走
+    String v = m.substring(3);
+    int h = 0, mi = 0, se = 0;
+    if (v.length() >= 6) {
+      h = v.substring(0, 2).toInt(); mi = v.substring(2, 4).toInt(); se = v.substring(4, 6).toInt();
+    } else if (v.length() >= 4) {
+      h = v.substring(0, 2).toInt(); mi = v.substring(2, 4).toInt();
+    } else {
+      return;
+    }
+    if (h >= 0 && h < 24 && mi >= 0 && mi < 60 && se >= 0 && se < 60) {
+      clockBaseSec = h * 3600 + mi * 60 + se;
       clockSyncAt = millis();
       clockH = h; clockM = mi;
       if (page == 0) {
@@ -9209,9 +9306,14 @@ void loop() {
   slideTick();                                         // 非阻塞换页动画推进
   musicTick();
   weatherTick();                                       // v5.3 天气页
-  if (inNav && navDirty && !fxOn && !callOn && !pairOn && page == 0 && !sliding) {
+  if (inNav && navDirty && !fxOn && !callOn && !pairOn && page == 0 && !sliding && !homeClockOn) {
     drawNavFrame();
     navDirty = false;
+  }
+  // 表盘页：秒针每 0.25 秒走一格，画面只在表盘页重画
+  if (homeClockOn && page == 0 && !sliding && !dragging && !callOn && !pairOn && !fxOn) {
+    static unsigned long lastFaceDraw = 0;
+    if (millis() - lastFaceDraw >= 250) { lastFaceDraw = millis(); drawClockFace(); }
   }
 
   // 5. 导航中长时间收不到任何消息 → 数据中断提示
