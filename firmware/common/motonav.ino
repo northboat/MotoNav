@@ -1775,6 +1775,7 @@ void drawHomeDotsAt(int active) {
   if (dotsOff) return;
   if (page != 0) return;
   if (homeSub == 1 || homeSubTarget == 1) return;   // 表盘页不画右侧两点
+  if (inNav) return;                                // 导航中不画：右侧两点只提示首页子页，进导航后是干扰
   const int x = LCD_WIDTH - 22;
   for (int i = 0; i < 2; i++)
     aaDisc(x, CX + (i * 2 - 1) * 10, 4, i == active ? C_WHITE : 0x4208);
@@ -2693,6 +2694,22 @@ bool slideBuffers() {
   if (!slideOld) slideOld = (uint16_t *)heap_caps_malloc(BYTES, MALLOC_CAP_SPIRAM);
   if (!slideNew) slideNew = (uint16_t *)heap_caps_malloc(BYTES, MALLOC_CAP_SPIRAM);
   return slideOld && slideNew;
+}
+
+// 导航页每次整帧重画后顺手把表盘帧画进缓存（借用已预分配的 slideNew 当临时画布，
+// 画完立刻还回去，不碰屏幕、不改导航状态）。这样第一次上下滑到表盘时
+// homeSlidePrepare 能直接 memcpy 缓存，不必在起手瞬间全屏重画，偶发的第一下卡顿就没了。
+// 时钟跨分钟会让缓存失效，那时下一次导航重绘会再预热一次。
+static void warmClockFrame() {
+  if (sliding || clockFrameUsable() || !clockFrame || !slideNew) return;
+  uint16_t *saveFb = gfx->getFramebuffer();
+  bool saveWait = onWaitScreen, saveMap = frameIsMap, saveFlush = needFlush;
+  gfx->setFramebuffer(slideNew);
+  drawClockFace();                       // 内部 cacheClockFrame() 会把 slideNew 拷进 clockFrame
+  gfx->setFramebuffer(saveFb);
+  onWaitScreen = saveWait;
+  frameIsMap = saveMap;
+  needFlush = saveFlush;
 }
 
 // 开机就把滑动画布和表盘帧缓存分配好：不然第一次上下/左右滑要在触摸起手时 malloc 近 1.3MB，
@@ -9514,6 +9531,7 @@ void loop() {
   if (inNav && navDirty && !fxOn && !callOn && !pairOn && page == 0 && !sliding && homeSub == 0) {
     drawNavFrame();
     navDirty = false;
+    warmClockFrame();                                  // 提前备好表盘帧，首滑不再全屏重画
   }
 
 
