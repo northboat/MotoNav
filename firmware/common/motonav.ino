@@ -2950,7 +2950,7 @@ void slideCancel() {
   if (page == 2) musicDirty = true;
   else if (page == 1) wxDirty = false;
   else if (inNav) navDirty = true;
-  else { onWaitScreen = true; catForce = true; }
+  else if (homeSub == 0) { onWaitScreen = true; catForce = true; }   // 弹回表盘页时别把首页动画放出来
   needFlush = true;
 }
 
